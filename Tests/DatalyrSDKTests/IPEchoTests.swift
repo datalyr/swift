@@ -227,9 +227,22 @@ final class IPEchoTests: XCTestCase {
         let started = Date()
         await sdk.runDeferredLookupIfEligible()
         XCTAssertLessThan(Date().timeIntervalSince(started), 1.0, "the lookup returns before the echo answers")
+        let spentEarly = await DatalyrStorage.shared.getBool(StorageKeys.ipEchoAttempted)
+        XCTAssertNotEqual(spentEarly, true, "the once-per-install mark waits for the miss event")
         await sdk.ipEchoMissTask?.value
         XCTAssertEqual(misses.count, 1)
         XCTAssertEqual(misses[0]["ip_v4_token"] as? String, Self.token)
+        let spent = await DatalyrStorage.shared.getBool(StorageKeys.ipEchoAttempted)
+        XCTAssertEqual(spent, true, "marked once the miss is sent")
+    }
+
+    func testEchoMissPassesWindowMinutesThroughLikeThePlainMiss() async {
+        DeferredLookupStub.enqueue(["found": false, "reason": "no_web_traffic", "window_minutes": "180",
+                                    "install_alt_ip_shadow": true])
+        let sdk = await launch()
+        await runLookup(sdk)
+        XCTAssertEqual(misses.count, 1)
+        XCTAssertEqual(misses[0]["match_window_minutes"] as? String, "180", "same value as the plain miss path")
     }
 
     func testATTRefusalNeverAsksTheEcho() async {

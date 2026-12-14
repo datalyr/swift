@@ -1035,7 +1035,10 @@ public class DatalyrSDK {
             language: Locale.preferredLanguages.first,
             attStatus: attStatus,
             anonymousId: anonymousId,
-            installTime: attributionManager?.installTime()
+            // install_time rides on the same opt-in as the IP echo (ipEchoHost set), so a
+            // default config sends exactly the lookup body it sent before.
+            installTime: DeferredLookup.sendsInstallTime(ipEchoHost: config?.ipEchoHost)
+                ? attributionManager?.installTime() : nil
         )
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
@@ -1158,8 +1161,10 @@ public class DatalyrSDK {
                 // one came back. initialize() does not wait for it.
                 if DeferredLookup.shouldFetchIPEchoToken(responseBody: json, host: config?.ipEchoHost),
                    let echoURL = DeferredLookup.ipEchoURL(host: config?.ipEchoHost),
-                   await attributionManager?.claimIPEchoAttempt() == true {
-                    let windowMinutes = json["window_minutes"] as? Int
+                   await attributionManager?.hasAttemptedIPEcho() == false {
+                    // Same read as the plain miss path below: passed through as-is.
+                    let windowMinutes = json["window_minutes"]
+                    let manager = attributionManager
                     let task = Task { [weak self] in
                         let token = await DeferredLookup.fetchIPV4Token(url: echoURL)
                         var extra = missExtra
@@ -1167,6 +1172,9 @@ public class DatalyrSDK {
                         await self?.trackAttributionMatchOutcome(
                             matched: false, reason: missReason, windowMinutes: windowMinutes, extra: extra
                         )
+                        // Spent only once the miss event is out: a process killed mid-echo
+                        // asks again on the next launch instead of losing the miss.
+                        await manager?.markIPEchoAttempted()
                     }
                     preInitLock.withLock { ipEchoMissTask = task }
                     return

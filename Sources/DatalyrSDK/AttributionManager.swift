@@ -425,12 +425,15 @@ internal class AttributionManager {
         return true
     }
 
-    /// True the first time on this install, then false: the IP echo token is asked for at
+    /// True once the IP echo miss has been sent on this install: the token is asked for at
     /// most once per install, whatever the answer.
-    func claimIPEchoAttempt() async -> Bool {
-        if await storage.getBool(StorageKeys.ipEchoAttempted) == true { return false }
+    func hasAttemptedIPEcho() async -> Bool {
+        await storage.getBool(StorageKeys.ipEchoAttempted) == true
+    }
+
+    /// Recorded after the miss event that carries (or lacks) the token has been sent.
+    func markIPEchoAttempted() async {
         await storage.setBool(StorageKeys.ipEchoAttempted, value: true)
-        return true
     }
 
     /// Count an issued lookup request. Called before the request goes out so an attempt that
@@ -669,7 +672,8 @@ internal enum DeferredLookup {
     /// `install_time` is the install's first SDK launch as ISO 8601 UTC with milliseconds
     /// (e.g. `2026-12-14T12:00:00.000Z`), sent on the first lookup and on every retry, so a
     /// lookup that arrives late can be judged against the install moment instead of the
-    /// moment it arrived. Omitted when the install time is unknown.
+    /// moment it arrived. Omitted when the install time is unknown. The caller passes it
+    /// only when `sendsInstallTime(ipEchoHost:)` is true (the IP echo opt-in).
     static func requestBody(
         osVersion: String,
         deviceModel: String,
@@ -696,6 +700,12 @@ internal enum DeferredLookup {
             body["install_time"] = installTimeString(installTime)
         }
         return body
+    }
+
+    /// `install_time` is sent only on the IP echo opt-in: `DatalyrConfig.ipEchoHost` set to a
+    /// usable host. With the default config the lookup body is unchanged.
+    static func sendsInstallTime(ipEchoHost: String?) -> Bool {
+        ipEchoURL(host: ipEchoHost) != nil
     }
 
     /// ISO 8601, UTC, milliseconds, `Z` suffix. A fresh formatter per call: this runs at

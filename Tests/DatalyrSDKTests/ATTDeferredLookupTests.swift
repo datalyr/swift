@@ -35,6 +35,12 @@ final class ATTDeferredLookupTests: XCTestCase {
         XCTAssertNil(without["install_time"], "unknown install time: not sent")
     }
 
+    func testInstallTimeOnlyOnTheIPEchoOptIn() {
+        XCTAssertFalse(DeferredLookup.sendsInstallTime(ipEchoHost: nil))
+        XCTAssertFalse(DeferredLookup.sendsInstallTime(ipEchoHost: "  "))
+        XCTAssertTrue(DeferredLookup.sendsInstallTime(ipEchoHost: "echo4.example.com"))
+    }
+
     // MARK: - att_status in the request body
 
     func testRequestBodyCarriesATTStatusAsNumber() throws {
