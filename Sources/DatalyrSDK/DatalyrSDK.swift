@@ -1579,6 +1579,28 @@ public class DatalyrSDK {
         return anonymousId
     }
 
+    /// A UUID the app can pass as `appAccountToken` to a StoreKit 2 purchase
+    /// (`product.purchase(options: [.appAccountToken(token)])`), so a later App Store
+    /// server notification for that purchase can be tied back to this install.
+    ///
+    /// It is the UUID inside this install's anonymous id (`anon_<UUID>`), so it maps back
+    /// to the id every event already carries without any lookup table. It changes when
+    /// `reset()` rotates the anonymous id. nil before `initialize()`, or when the stored
+    /// anonymous id is not in the `anon_<UUID>` form.
+    ///
+    /// The SDK does not call StoreKit and does not change any purchase: using this is up to
+    /// the app.
+    public func appAccountToken() -> UUID? {
+        return DatalyrSDK.appAccountToken(fromAnonymousId: anonymousId)
+    }
+
+    /// The UUID in an `anon_<UUID>` anonymous id, else nil.
+    internal static func appAccountToken(fromAnonymousId id: String) -> UUID? {
+        let prefix = "anon_"
+        guard id.hasPrefix(prefix) else { return nil }
+        return UUID(uuidString: String(id.dropFirst(prefix.count)))
+    }
+
     /// Set attribution data manually
     /// - Parameter data: Attribution data to set
     public func setAttributionData(_ data: AttributionData) async {
