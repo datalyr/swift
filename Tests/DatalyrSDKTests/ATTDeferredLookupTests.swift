@@ -13,7 +13,8 @@ final class ATTDeferredLookupTests: XCTestCase {
 
     static func clearLookupStorage() async {
         for key in [StorageKeys.deferredLookupResolved, StorageKeys.deferredLookupAttempts,
-                    StorageKeys.deferredLookupRefusedATTStatus, StorageKeys.deferredLookupATTMissReportedStatus] {
+                    StorageKeys.deferredLookupRefusedATTStatus, StorageKeys.deferredLookupATTMissReportedStatus,
+                    StorageKeys.ipEchoAttempted] {
             await DatalyrStorage.shared.removeValue(key)
         }
     }

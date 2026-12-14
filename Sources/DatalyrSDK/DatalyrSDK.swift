@@ -508,6 +508,10 @@ public class DatalyrSDK {
     #if DEBUG
     /// Test support: sees every event that reaches the queue.
     internal var trackObserverForTesting: ((String, EventData?) -> Void)?
+
+    /// The background send of a miss event that waits for the IP echo (nil when none was
+    /// started). Guarded by preInitLock; tests await it.
+    internal var ipEchoMissTask: Task<Void, Never>?
     /// Test support: sees every built payload (enriched event data, user id).
     internal var payloadObserverForTesting: ((EventPayload) -> Void)?
     #endif
@@ -1145,11 +1149,32 @@ public class DatalyrSDK {
                 // no_candidates / no_web_traffic / request_failed / not_enabled: four very
                 // different problems that all looked identical from here.
                 debugLog("No deferred web attribution found for this IP")
+                let missReason = json["reason"] as? String ?? "no_candidates"
+                let missExtra: EventData = timeoutRetried ? ["timeout_retry": true] : [:]
+                // IP echo (off unless configured AND the answer turns it on; see
+                // DeferredLookup.shouldFetchIPEchoToken): the miss event is sent from the
+                // background once the echo answered or timed out (3 s), with the token when
+                // one came back. initialize() does not wait for it.
+                if DeferredLookup.shouldFetchIPEchoToken(responseBody: json, host: config?.ipEchoHost),
+                   let echoURL = DeferredLookup.ipEchoURL(host: config?.ipEchoHost),
+                   await attributionManager?.claimIPEchoAttempt() == true {
+                    let windowMinutes = json["window_minutes"] as? Int
+                    let task = Task { [weak self] in
+                        let token = await DeferredLookup.fetchIPV4Token(url: echoURL)
+                        var extra = missExtra
+                        if let token = token { extra[DeferredLookup.ipV4TokenField] = token }
+                        await self?.trackAttributionMatchOutcome(
+                            matched: false, reason: missReason, windowMinutes: windowMinutes, extra: extra
+                        )
+                    }
+                    preInitLock.withLock { ipEchoMissTask = task }
+                    return
+                }
                 await trackAttributionMatchOutcome(
                     matched: false,
-                    reason: json["reason"] as? String ?? "no_candidates",
+                    reason: missReason,
                     windowMinutes: json["window_minutes"],
-                    extra: timeoutRetried ? ["timeout_retry": true] : [:]
+                    extra: missExtra
                 )
                 return
             }
