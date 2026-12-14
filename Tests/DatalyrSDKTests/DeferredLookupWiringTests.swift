@@ -347,4 +347,31 @@ final class DeferredLookupWiringTests: XCTestCase {
         let refused = await DatalyrStorage.shared.getDouble(StorageKeys.deferredLookupRefusedATTStatus)
         XCTAssertNil(refused)
     }
+
+    // MARK: - install_time on the first lookup and its retries
+
+    func testInstallTimeIsSentOnTheFirstLookupAndEveryRetry() async {
+        att.value = 3
+        DeferredLookupStub.enqueue(status: 503, [:])          // first launch: transient failure
+        DeferredLookupStub.enqueue(["found": false, "reason": "no_web_traffic"])
+        let first = await launch()
+        await first.runDeferredLookupIfEligible()
+        let second = await launch()                          // a later launch retries
+        await second.runDeferredLookupIfEligible()
+        let sent = DeferredLookupStub.bodies.compactMap { $0["install_time"] as? String }
+        XCTAssertEqual(DeferredLookupStub.bodies.count, 2)
+        XCTAssertEqual(sent.count, 2, "every lookup carries install_time")
+        XCTAssertEqual(Set(sent).count, 1, "the same install time on the retry")
+        let stored = await DatalyrStorage.shared.getString(StorageKeys.firstLaunchTime)
+        let storedDate = stored.flatMap { DateFormatter.iso8601.date(from: $0) }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let sentDate = sent.first.flatMap { formatter.date(from: $0) }
+        XCTAssertNotNil(storedDate)
+        XCTAssertNotNil(sentDate)
+        if let a = storedDate, let b = sentDate {
+            XCTAssertEqual(a.timeIntervalSince1970, b.timeIntervalSince1970, accuracy: 0.002)
+        }
+        XCTAssertTrue(sent.first?.hasSuffix("Z") == true, "UTC")
+    }
 }

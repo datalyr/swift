@@ -19,6 +19,22 @@ final class ATTDeferredLookupTests: XCTestCase {
         }
     }
 
+    // MARK: - install_time in the request body
+
+    func testRequestBodyCarriesInstallTimeAsISO8601UTC() throws {
+        let installed = Date(timeIntervalSince1970: 1_765_713_600.125) // 2025-12-14T12:00:00.125Z
+        let body = DeferredLookup.requestBody(
+            osVersion: "18.1", deviceModel: "iPhone16,1", timezone: "America/Chicago",
+            language: "en-US", attStatus: 3, installTime: installed
+        )
+        XCTAssertEqual(body["install_time"] as? String, "2025-12-14T12:00:00.125Z")
+        let without = DeferredLookup.requestBody(
+            osVersion: "18.1", deviceModel: "iPhone16,1", timezone: "America/Chicago",
+            language: "en-US", attStatus: 3
+        )
+        XCTAssertNil(without["install_time"], "unknown install time: not sent")
+    }
+
     // MARK: - att_status in the request body
 
     func testRequestBodyCarriesATTStatusAsNumber() throws {

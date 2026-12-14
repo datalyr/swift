@@ -449,6 +449,11 @@ internal class AttributionManager {
         await storage.setDouble(StorageKeys.deferredLookupAttempts, value: max(0, attempts - 1))
     }
 
+    /// The stored install time (first SDK launch on this install), or nil when unknown.
+    func installTime() -> Date? {
+        installDate
+    }
+
     /// Minutes since install, or nil when the install time is unknown. Drives the
     /// ingest-lag retry: a `no_candidates` answer in the first hour may just mean the
     /// click has not landed in the analytics store yet.
@@ -660,13 +665,19 @@ internal enum DeferredLookup {
     /// repeat lookup from the same install is recognised as the same device instead of
     /// being refused as a second install. The server ignores ids over 128 characters, so
     /// those are not sent.
+    ///
+    /// `install_time` is the install's first SDK launch as ISO 8601 UTC with milliseconds
+    /// (e.g. `2026-12-14T12:00:00.000Z`), sent on the first lookup and on every retry, so a
+    /// lookup that arrives late can be judged against the install moment instead of the
+    /// moment it arrived. Omitted when the install time is unknown.
     static func requestBody(
         osVersion: String,
         deviceModel: String,
         timezone: String,
         language: String?,
         attStatus: UInt,
-        anonymousId: String? = nil
+        anonymousId: String? = nil,
+        installTime: Date? = nil
     ) -> [String: Any] {
         var body: [String: Any] = [
             "platform": "ios",
@@ -681,7 +692,20 @@ internal enum DeferredLookup {
         if let anonymousId = anonymousId, !anonymousId.isEmpty, anonymousId.count <= 128 {
             body["anonymous_id"] = anonymousId
         }
+        if let installTime = installTime {
+            body["install_time"] = installTimeString(installTime)
+        }
         return body
+    }
+
+    /// ISO 8601, UTC, milliseconds, `Z` suffix. A fresh formatter per call: this runs at
+    /// most a few times per install, and ISO8601DateFormatter is not documented as
+    /// thread-safe.
+    static func installTimeString(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        return formatter.string(from: date)
     }
 
     /// Seconds the device waits for the lookup answer (URLRequest.timeoutInterval). The

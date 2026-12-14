@@ -1034,7 +1034,8 @@ public class DatalyrSDK {
             timezone: deviceInfo.timezone,
             language: Locale.preferredLanguages.first,
             attStatus: attStatus,
-            anonymousId: anonymousId
+            anonymousId: anonymousId,
+            installTime: attributionManager?.installTime()
         )
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
