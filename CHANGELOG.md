@@ -2,7 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [2.4.0] - 2026-12-16
+
+Minor version. Every new option is off by default: with no config change the SDK behaves as 2.3.0.
 
 ### Added
 - `DatalyrConfig.ipEchoHost` (default nil = off). When set, and the install lookup answers a miss that carries `install_alt_ip_shadow: true`, the SDK asks that IPv4-only host once per install (`GET /attribution/ip-echo`, 3 s limit, no API key or identifier) for a server-signed token naming the phone's IPv4 address, and attaches it as `ip_v4_token` to the `$attribution_match` miss event. That miss event is then sent from the background once the echo answers or times out; `initialize()` does not wait for it. No raw IP is read or sent by the SDK. Never asked after an `att_not_authorized` answer or on a match. Server support pending.
