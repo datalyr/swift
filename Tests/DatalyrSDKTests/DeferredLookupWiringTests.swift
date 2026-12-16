@@ -133,7 +133,7 @@ final class DeferredLookupWiringTests: XCTestCase {
     }
 
     /// A new "launch": fresh SDK + managers over the same persisted storage.
-    private func launch() async -> DatalyrSDK {
+    private func launch(ipEchoHost: String? = nil) async -> DatalyrSDK {
         let manager = AttributionManager()
         await manager.initialize()
         let platform = PlatformIntegrationManager()
@@ -143,7 +143,7 @@ final class DeferredLookupWiringTests: XCTestCase {
         let events = self.events
         sdk.trackObserverForTesting = { name, data in events.value.append((name, data)) }
         sdk.configureForDeferredLookupTesting(
-            config: DatalyrConfig(apiKey: "dk_test"),
+            config: DatalyrConfig(apiKey: "dk_test", ipEchoHost: ipEchoHost),
             attributionManager: manager,
             platformIntegrationManager: platform
         )
@@ -346,5 +346,46 @@ final class DeferredLookupWiringTests: XCTestCase {
         XCTAssertEqual(spent, 1, "only a refusal at a non-authorized status is refunded")
         let refused = await DatalyrStorage.shared.getDouble(StorageKeys.deferredLookupRefusedATTStatus)
         XCTAssertNil(refused)
+    }
+
+    // MARK: - install_time on the first lookup and its retries (IP echo opt-in only)
+
+    func testDefaultConfigSendsNoInstallTime() async {
+        att.value = 3
+        DeferredLookupStub.enqueue(status: 503, [:])
+        DeferredLookupStub.enqueue(["found": false, "reason": "no_web_traffic"])
+        let first = await launch()
+        await first.runDeferredLookupIfEligible()
+        let second = await launch()
+        await second.runDeferredLookupIfEligible()
+        XCTAssertEqual(DeferredLookupStub.bodies.count, 2)
+        for body in DeferredLookupStub.bodies {
+            XCTAssertNil(body["install_time"], "off by default: the lookup body is unchanged")
+        }
+    }
+
+    func testInstallTimeIsSentOnTheFirstLookupAndEveryRetry() async {
+        att.value = 3
+        DeferredLookupStub.enqueue(status: 503, [:])          // first launch: transient failure
+        DeferredLookupStub.enqueue(["found": false, "reason": "no_web_traffic"])
+        let first = await launch(ipEchoHost: "echo4.example.com")
+        await first.runDeferredLookupIfEligible()
+        let second = await launch(ipEchoHost: "echo4.example.com") // a later launch retries
+        await second.runDeferredLookupIfEligible()
+        let sent = DeferredLookupStub.bodies.compactMap { $0["install_time"] as? String }
+        XCTAssertEqual(DeferredLookupStub.bodies.count, 2)
+        XCTAssertEqual(sent.count, 2, "every lookup carries install_time")
+        XCTAssertEqual(Set(sent).count, 1, "the same install time on the retry")
+        let stored = await DatalyrStorage.shared.getString(StorageKeys.firstLaunchTime)
+        let storedDate = stored.flatMap { DateFormatter.iso8601.date(from: $0) }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let sentDate = sent.first.flatMap { formatter.date(from: $0) }
+        XCTAssertNotNil(storedDate)
+        XCTAssertNotNil(sentDate)
+        if let a = storedDate, let b = sentDate {
+            XCTAssertEqual(a.timeIntervalSince1970, b.timeIntervalSince1970, accuracy: 0.002)
+        }
+        XCTAssertTrue(sent.first?.hasSuffix("Z") == true, "UTC")
     }
 }

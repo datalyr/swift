@@ -36,6 +36,11 @@ public struct DatalyrConfig {
     /// before it shipped DATALYR (e.g. a stored login token or a finished onboarding).
     /// Read once, on the first SDK launch only. Return nil when you cannot tell.
     public let existingUserHint: (() -> Bool?)?
+    /// Optional: an IPv4-only hostname (no scheme, no path) that serves DATALYR's IP echo
+    /// (`GET /attribution/ip-echo`). nil or empty (the default) turns the echo off and the
+    /// SDK makes no such request. Even when set, the SDK asks only when the install
+    /// lookup's own answer says the workspace has it on (see `DeferredLookup`).
+    public let ipEchoHost: String?
 
     public init(
         apiKey: String,
@@ -54,7 +59,8 @@ public struct DatalyrConfig {
         enableAttribution: Bool = true,
         autoEventConfig: AutoEventConfig? = nil,
         skadTemplate: String? = nil,
-        existingUserHint: (() -> Bool?)? = nil
+        existingUserHint: (() -> Bool?)? = nil,
+        ipEchoHost: String? = nil
     ) {
         self.apiKey = apiKey
         self.workspaceId = workspaceId
@@ -73,6 +79,7 @@ public struct DatalyrConfig {
         self.autoEventConfig = autoEventConfig
         self.skadTemplate = skadTemplate
         self.existingUserHint = existingUserHint
+        self.ipEchoHost = ipEchoHost
     }
 }
 

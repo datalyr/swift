@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- `DatalyrConfig.ipEchoHost` (default nil = off). When set, and the install lookup answers a miss that carries `install_alt_ip_shadow: true`, the SDK asks that IPv4-only host once per install (`GET /attribution/ip-echo`, 3 s limit, no API key or identifier) for a server-signed token naming the phone's IPv4 address, and attaches it as `ip_v4_token` to the `$attribution_match` miss event. That miss event is then sent from the background once the echo answers or times out; `initialize()` does not wait for it. No raw IP is read or sent by the SDK. Never asked after an `att_not_authorized` answer or on a match. Server support pending.
+- When `DatalyrConfig.ipEchoHost` is set (the same opt-in as the IP echo; default nil = not sent, and the lookup body is unchanged), the install lookup (`POST /attribution/deferred-lookup`) also sends `install_time`: the install's first SDK launch as ISO 8601 UTC with milliseconds, on the first lookup and on every retry (later launches, the first-hour timeout retry, the re-run after an ATT grant). The server can then judge a late retry against the install moment. Omitted when the install time is unknown. Server support pending; servers that do not read it ignore it.
+- `appAccountToken()` (and `datalyrAppAccountToken()`): a UUID the app can pass as StoreKit 2's `appAccountToken` purchase option. It is the UUID inside the install's anonymous id (`anon_<UUID>`), so it maps back to the id events already carry; it changes on `reset()`, and is nil before `initialize()`. The SDK does not call StoreKit or change any purchase.
+
 ## [2.3.0] - 2026-11-25
 
 Minor version: event retries (#9), the install-lookup change (#8), the SKAdNetwork fixes and the main-thread fix, released together.

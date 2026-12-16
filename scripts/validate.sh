@@ -107,8 +107,11 @@ echo "[3/3] Building for iOS Simulator (this may take a minute)..."
 # still printed PASSED.
 BUILD_LOG=$(mktemp)
 set +e
+# Release configuration: the unit tests below build Debug, so this step is the
+# one that catches code that only compiles with DEBUG set.
 xcodebuild build \
   -scheme DatalyrSDK \
+  -configuration Release \
   -destination "generic/platform=iOS Simulator" \
   -skipPackagePluginValidation \
   -quiet \
