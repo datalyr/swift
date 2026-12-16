@@ -505,13 +505,14 @@ public class DatalyrSDK {
         return payload
     }
 
+    /// The background send of a miss event that waits for the IP echo (nil when none was
+    /// started). Guarded by preInitLock; tests await it. Declared in every build
+    /// configuration: the deferred-lookup path assigns it in Release too.
+    internal var ipEchoMissTask: Task<Void, Never>?
+
     #if DEBUG
     /// Test support: sees every event that reaches the queue.
     internal var trackObserverForTesting: ((String, EventData?) -> Void)?
-
-    /// The background send of a miss event that waits for the IP echo (nil when none was
-    /// started). Guarded by preInitLock; tests await it.
-    internal var ipEchoMissTask: Task<Void, Never>?
     /// Test support: sees every built payload (enriched event data, user id).
     internal var payloadObserverForTesting: ((EventPayload) -> Void)?
     #endif
