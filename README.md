@@ -4,7 +4,6 @@
 </picture>
 
 <p align="center">
-  <a href="https://cocoapods.org/pods/DatalyrSDK"><img alt="CocoaPods" src="https://img.shields.io/cocoapods/v/DatalyrSDK?color=EA580C&label=pod"></a>
   <a href="https://swiftpackageindex.com/datalyr/swift"><img alt="Swift Package Manager" src="https://img.shields.io/badge/SPM-compatible-EA580C"></a>
   <a href="https://github.com/datalyr/swift/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/datalyr/swift/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-111111"></a>
@@ -40,8 +39,10 @@ Or add it to `Package.swift`:
 **CocoaPods:**
 
 ```ruby
-pod 'DatalyrSDK', '~> 2.4.0'
+pod 'DatalyrSDK', :git => 'https://github.com/datalyr/swift.git', :tag => '2.4.0'
 ```
+
+CocoaPods no longer accepts new versions, so install 2.4.0 and later from the Git tag. The newest version on CocoaPods is 2.3.0.
 
 Run `pod install`. Then open the generated `.xcworkspace`.
 
