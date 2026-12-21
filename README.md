@@ -72,6 +72,25 @@ await DatalyrSDK.shared.reset()
 
 If your app uses RevenueCat or Superwall, connect their webhooks to DATALYR for subscription revenue. Do not send that revenue with `trackPurchase()`.
 
+### StoreKit 2 purchases
+
+If your app sells through StoreKit 2 directly, pass the SDK's app account token with each purchase. Apple returns the token with the sale, so the sale can be matched to the install that made it.
+
+```swift
+var options: Set<Product.PurchaseOption> = []
+if let token = DatalyrSDK.shared.appAccountToken() {
+    options.insert(.appAccountToken(token))
+}
+let result = try await product.purchase(options: options)
+```
+
+- The token is `nil` until `initialize()` has finished.
+- `reset()` creates a new token. Read it again for each purchase; do not store it.
+- Purchases started outside your app, such as a redeemed offer code, carry no token.
+- Apple accepts one token per purchase. If you already send your own, keep it.
+
+The SDK does not call StoreKit or change a purchase.
+
 ## Check it works
 
 1. Delete the app from a test device or simulator.
