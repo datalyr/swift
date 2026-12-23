@@ -17,6 +17,12 @@ internal protocol Storage {
     func clear() async
 }
 
+/// One entry of a stored array; `value` is nil when the entry cannot be decoded.
+private struct ReadableElement<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+}
+
 // MARK: - Datalyr Storage
 
 /// Storage manager for Datalyr SDK using UserDefaults.
@@ -134,7 +140,13 @@ internal class DatalyrStorage: Storage {
 
     func getCodableArraySync<T: Codable>(_ key: String, type: T.Type) -> [T]? {
         guard let data = userDefaults.data(forKey: keyPrefix + key) else { return nil }
-        return try? JSONDecoder().decode([T].self, from: data)
+        return Self.decodeReadableElements(data, as: T.self)
+    }
+
+    /// Decodes an array and leaves out the entries that cannot be read, so one damaged entry
+    /// does not cost the rest. nil when the data is not an array at all.
+    private static func decodeReadableElements<T: Decodable>(_ data: Data, as type: T.Type) -> [T]? {
+        return try? JSONDecoder().decode([ReadableElement<T>].self, from: data).compactMap(\.value)
     }
 
     func setCodableArraySync<T: Codable>(_ key: String, value: [T]) {

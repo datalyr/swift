@@ -43,7 +43,16 @@ internal class DatalyrEventQueue {
     // under queueLock so concurrent reads on the processing path see a consistent value.
     private var config: QueueConfig
     private let storage = DatalyrStorage.shared
-    private var queue: [QueuedEvent] = []
+    private var queue: [QueuedEvent] = [] {
+        didSet { revision += 1 }
+    }
+    /// Counts changes of `queue`; under queueLock, like `queue` itself.
+    private var revision = 0
+    /// Held for the whole of a save, so saves run one after the other and a slower, older
+    /// one can never replace a newer one. Taken before queueLock, never inside it.
+    private let saveLock = NSLock()
+    /// The `revision` on disk (under saveLock).
+    private var savedRevision = 0
     // DispatchSourceTimer (not Timer): the queue initializes on a cooperative-pool Task with
     // no running RunLoop, so a Timer.scheduledTimer registered there would NEVER fire. A
     // dispatch-source timer on processingQueue fires regardless of any run loop.
@@ -141,6 +150,8 @@ internal class DatalyrEventQueue {
     /// Add an event to the queue
     func enqueue(_ payload: EventPayload) async {
         let queuedEvent = QueuedEvent(payload: payload)
+        // A save made before the stored events are loaded would replace them.
+        await waitForInitialization()
         var evicted: QueuedEvent? = nil
 
         // Add to queue under lock
@@ -171,7 +182,7 @@ internal class DatalyrEventQueue {
         }
 
         // Persist to storage (outside lock)
-        await persistQueue()
+        persistQueue()
 
         // Try to flush immediately if online
         if shouldFlush {
@@ -262,8 +273,9 @@ internal class DatalyrEventQueue {
 
     /// Clear the queue
     func clear() async {
+        await waitForInitialization()
         queueLock.withLock { queue.removeAll() }
-        await storage.removeValue(StorageKeys.eventQueue)
+        persistQueue()
         debugLog("Event queue cleared")
     }
     
@@ -287,9 +299,7 @@ internal class DatalyrEventQueue {
         pathMonitor.cancel()
 
         // Save current queue state
-        Task {
-            await persistQueue()
-        }
+        persistQueue()
 
         debugLog("Event queue destroyed")
     }
@@ -302,14 +312,10 @@ internal class DatalyrEventQueue {
 
     /// Initialize the queue by loading persisted events
     private func initializeQueue() async {
-        if let persistedQueue = await storage.getCodableArray(StorageKeys.eventQueue, type: QueuedEvent.self) {
-            let count = queueLock.withLock {
-                // PREPEND the persisted backlog instead of overwriting `queue`. The
-                // queue's init Task races SDK.initialize, which can enqueue events (pre-init
-                // backlog, app_install, session_start) before this load runs; a wholesale
-                // `queue = persistedQueue` would silently drop those — and the next persistQueue()
-                // would make the loss permanent. Merge preserves both, persisted-first (oldest).
-                queue = persistedQueue + queue
+        if let persistedQueue = storage.getCodableArraySync(StorageKeys.eventQueue, type: QueuedEvent.self) {
+            // enqueue() and clear() wait for this load, so `queue` is still empty here.
+            let count: Int = queueLock.withLock {
+                queue = persistedQueue
                 return queue.count
             }
             debugLog("Loaded \(count) events from storage")
@@ -347,7 +353,7 @@ internal class DatalyrEventQueue {
             if !replays.isEmpty {
                 queueLock.withLock { queue = replays + queue }
             }
-            await persistQueue()
+            persistQueue()
             afterReplayPersistForTesting?()
             if dropped > 0 {
                 ledger.countDrop(.deadLetterExpired, dropped)
@@ -505,7 +511,7 @@ internal class DatalyrEventQueue {
         }
 
         if !removed.isEmpty || updated != nil {
-            await persistQueue()
+            persistQueue()
         }
         if let delay = delay {
             debugLog("Delivery paused for \(String(format: "%.1f", delay))s")
@@ -535,9 +541,14 @@ internal class DatalyrEventQueue {
     static func dropCountKey(_ reason: DropReason) -> String { QueueLedger.dropCountKey(reason) }
 
     /// Persist queue to storage
-    private func persistQueue() async {
-        let currentQueue = queueLock.withLock { queue }
-        await storage.setCodableArray(StorageKeys.eventQueue, value: currentQueue)
+    private func persistQueue() {
+        saveLock.withLock {
+            let (current, currentRevision) = queueLock.withLock { (queue, revision) }
+            // Already saved by a call that got here first.
+            guard currentRevision != savedRevision else { return }
+            storage.setCodableArraySync(StorageKeys.eventQueue, value: current)
+            savedRevision = currentRevision
+        }
     }
 
     /// Park a retry-exhausted event in a capped dead-letter store instead of silently
