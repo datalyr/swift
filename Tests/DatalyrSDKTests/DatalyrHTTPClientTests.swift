@@ -159,8 +159,6 @@ final class DatalyrHTTPClientTests: XCTestCase {
         }
     }
 
-    // MARK: - Batch Sending Tests
-
     // MARK: - Response Handling Tests
 
     func testHTTPResponseStructure() {
