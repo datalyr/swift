@@ -220,7 +220,7 @@ final class ConversionValueEncoderTests: XCTestCase {
     /// A refund or a broken amount is not a purchase of $250 or more.
     func testNegativeOrNotANumberRevenueIsTheLowestTier() {
         let encoder = ConversionValueEncoder(template: .ecommerce)
-        for amount in [-49.99, -.infinity, .nan] {
+        for amount in [-49.99, -.infinity, .infinity, .nan] {
             let result = encoder.encodeWithSKAN4(event: "purchase", properties: ["revenue": amount])
             XCTAssertEqual(result.fineValue, 56, "\(amount)")
             XCTAssertEqual(result.coarseValue, "low", "\(amount)")
