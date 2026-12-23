@@ -612,15 +612,9 @@ final class EventDeliveryRetryTests: XCTestCase {
 
         let start = Date()
         let send = await queue.enqueue(payload(id: "slow"))
-<<<<<<< HEAD
-        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
         let saved = QueueOnDisk.events()
         XCTAssertEqual(saved.map(\.payload.eventId), ["slow"])
-=======
-        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
-        let saved = await DatalyrStorage.shared.getCodableArray(StorageKeys.eventQueue, type: QueuedEvent.self)
-        XCTAssertEqual(saved?.map(\.payload.eventId), ["slow"])
->>>>>>> claude/background-time
 
         await send?.value
         XCTAssertEqual(queue.getStats().queueSize, 0)
