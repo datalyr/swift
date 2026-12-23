@@ -216,4 +216,14 @@ final class ConversionValueEncoderTests: XCTestCase {
         // Monotonic up the funnel → SKAN's upward-only revision captures the purchase.
         XCTAssertTrue(viewItem < addToCart && addToCart < checkout && checkout < purchase)
     }
+
+    /// A refund or a broken amount is not a purchase of $250 or more.
+    func testNegativeOrNotANumberRevenueIsTheLowestTier() {
+        let encoder = ConversionValueEncoder(template: .ecommerce)
+        for amount in [-49.99, -.infinity, .nan] {
+            let result = encoder.encodeWithSKAN4(event: "purchase", properties: ["revenue": amount])
+            XCTAssertEqual(result.fineValue, 56, "\(amount)")
+            XCTAssertEqual(result.coarseValue, "low", "\(amount)")
+        }
+    }
 }
