@@ -74,6 +74,9 @@ internal class DatalyrEventQueue {
     // (seconds since 1970). `_consecutiveFailures` drives the doubling backoff and is reset
     // by any delivered event. Both under queueLock.
     private var _retryNotBefore: TimeInterval = 0
+    /// When `_retryNotBefore` was set. A clock now earlier than this was moved back, so the
+    /// wait can no longer be measured and is over.
+    private var _retryGateSetAt: TimeInterval = 0
     private var _consecutiveFailures = 0
     /// Dead-letter store and drop counts, serialized process-wide (see QueueLedger).
     var ledger = QueueLedger.shared
@@ -407,7 +410,9 @@ internal class DatalyrEventQueue {
         // even though the batch had delivered fine.
         while true {
             let current = now()
-            let hasWork = queueLock.withLock { _isOnline && !queue.isEmpty && current >= _retryNotBefore }
+            let hasWork: Bool = queueLock.withLock {
+                _isOnline && !queue.isEmpty && (current >= _retryNotBefore || current < _retryGateSetAt)
+            }
             guard hasWork else { break }
             let removed = await processQueueInternal()
             if removed == 0 { break }
@@ -459,9 +464,11 @@ internal class DatalyrEventQueue {
 
             case .refused:
                 var event = queuedEvent
-                let since = event.authRefusedSince ?? now()
+                let current = now()
+                // A time in the future was stored before the clock was moved back: start again.
+                let since = event.authRefusedSince.flatMap { $0 <= current ? $0 : nil } ?? current
                 event.authRefusedSince = since
-                if now() - since >= Self.refusalWindow {
+                if current - since >= Self.refusalWindow {
                     errorLog("Event refused (HTTP \(response.statusCode)) for \(Int(Self.refusalWindow / 60)) minutes; dropped: \(queuedEvent.payload.eventName)")
                     ledger.countDrop(.refused)
                     removed.append(queuedEvent)
@@ -506,7 +513,9 @@ internal class DatalyrEventQueue {
             if countsAsFailure { _consecutiveFailures += 1 }
             let wait = waitHint.map { Self.retryAfterWait($0) }
                 ?? Self.backoff(failures: max(_consecutiveFailures, 1), base: config.retryBaseDelay)
-            _retryNotBefore = now() + wait
+            let current = now()
+            _retryGateSetAt = current
+            _retryNotBefore = current + wait
             return wait
         }
 

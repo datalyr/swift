@@ -570,4 +570,36 @@ final class EventDeliveryRetryTests: XCTestCase {
         XCTAssertNil(decoded.authRefusedSince)
         XCTAssertEqual(decoded.retryCount, 2)
     }
+
+    // MARK: - The device clock moves back
+
+    /// The wait is kept as a time of day. Set back by a day, the clock would otherwise stop
+    /// all sending for that day.
+    func testClockSetBackDoesNotStopDelivery() async throws {
+        IngestStub.script([.status(503)])
+        let queue = await makeQueue()
+        await queue.enqueue(payload(id: "first"))
+        XCTAssertEqual(IngestStub.eventIds, ["first"])
+
+        clock.advance(-24 * 60 * 60)
+        await queue.flush()
+        XCTAssertEqual(IngestStub.eventIds, ["first", "first"])
+        XCTAssertEqual(queue.getStats().queueSize, 0)
+    }
+
+    /// A refusal stored with a time that is now in the future must not keep the event forever.
+    func testClockSetBackRestartsTheRefusalWindow() async throws {
+        IngestStub.handler = { _ in .status(401) }
+        let queue = await makeQueue()
+        await queue.enqueue(payload(id: "refused"))
+
+        clock.advance(-24 * 60 * 60)
+        await queue.flush()
+        XCTAssertEqual(queue.getStats().queueSize, 1)
+
+        clock.advance(DatalyrEventQueue.refusalWindow + 1)
+        await retryNow(queue)
+        XCTAssertEqual(queue.getStats().queueSize, 0)
+        XCTAssertEqual(queue.getStats().droppedEventsByReason["refused"], 1)
+    }
 }

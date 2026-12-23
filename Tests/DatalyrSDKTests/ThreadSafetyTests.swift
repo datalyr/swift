@@ -72,6 +72,25 @@ final class ThreadSafetyTests: XCTestCase {
         XCTAssertEqual(completed, 30, "Every burst event must eventually get a slot")
     }
 
+    /// Sends counted before the clock was moved back must not fill the window until the
+    /// clock has caught up: each event would wait for the two-window bound.
+    func testRateLimiterForgetsSendsFromBeforeTheClockMovedBack() async {
+        final class Clock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var offset: TimeInterval = 0
+            var now: TimeInterval { lock.withLock { Date().timeIntervalSince1970 + offset } }
+            func moveBack(_ s: TimeInterval) { lock.withLock { offset -= s } }
+        }
+        let clock = Clock()
+        let limiter = RateLimiter(maxRequestsPerWindow: 5, window: 1, now: { clock.now })
+        for _ in 0..<5 { await limiter.waitForSlot() }
+        clock.moveBack(24 * 60 * 60)
+
+        let start = Date()
+        await limiter.waitForSlot()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5)
+    }
+
     // MARK: - Event Queue Thread Safety Tests
 
     func testEventQueueConcurrentEnqueueAndStatusChange() async throws {

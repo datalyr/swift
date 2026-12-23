@@ -46,10 +46,14 @@ internal actor RateLimiter {
     private var requestTimestamps: [TimeInterval] = []
     private let maxRequestsPerWindow: Int
     private let window: TimeInterval
+    /// Clock (seconds since 1970). Tests replace it.
+    private let now: () -> TimeInterval
 
-    init(maxRequestsPerWindow: Int = 100, window: TimeInterval = 60) {
+    init(maxRequestsPerWindow: Int = 100, window: TimeInterval = 60,
+         now: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 }) {
         self.maxRequestsPerWindow = maxRequestsPerWindow
         self.window = window
+        self.now = now
     }
 
     /// Wait (bounded) until the sliding window has room, then claim a slot. Never throws.
@@ -57,11 +61,12 @@ internal actor RateLimiter {
         // Bound the total wait so a send can never hang forever: past the deadline we
         // proceed anyway and let the server arbitrate — its 429 is handled as transient
         // backpressure, which retries without burning the failure budget.
-        let deadline = Date().timeIntervalSince1970 + window * 2
+        let deadline = now() + window * 2
 
         while true {
-            let now = Date().timeIntervalSince1970
-            requestTimestamps.removeAll { now - $0 >= window }
+            let now = self.now()
+            // A send in the future was counted before the clock was moved back: forget it.
+            requestTimestamps.removeAll { now - $0 >= window || $0 > now }
 
             if requestTimestamps.count < maxRequestsPerWindow || now >= deadline {
                 requestTimestamps.append(now)
