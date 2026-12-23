@@ -224,6 +224,25 @@ final class QueuePersistenceTests: XCTestCase {
         XCTAssertEqual(savedIds().count + QueueLedger.shared.deadLetterEntries().count + dropped, 40)
     }
 
+    /// With a full disk the events wait in memory only. They count for the size too.
+    func testLargeEventsThatCannotBeSavedAreLimitedToo() async throws {
+        let store = try brokenDisk().store()
+        let client = DatalyrHTTPClient(endpoint: "https://ingest.example.invalid/track", config: HTTPClientConfig(apiKey: "dk_fake"))
+        let queue = DatalyrEventQueue(httpClient: client, config: QueueConfig(maxQueueSize: 100, flushInterval: 3600), startsNetworkMonitor: false, store: store)
+        queue.setOnlineStatus(false)
+        let large = String(repeating: "x", count: 190_000)
+        for i in 0..<40 {
+            await queue.enqueue(EventPayload(workspaceId: "", visitorId: "v", anonymousId: "a", sessionId: "s", eventId: "e\(i)",
+                                             eventName: "view", eventData: ["cart": large]))
+        }
+        let limit = 100 * 32 * 1024
+        XCTAssertLessThanOrEqual(store.totalSize, limit)
+        XCTAssertGreaterThan(store.totalSize, limit - 200_000)
+        XCTAssertLessThan(queue.getStats().queueSize, 20)
+        await queue.clear()
+        XCTAssertEqual(store.totalSize, 0)
+    }
+
     /// clear() also removes a file that could not be read at launch.
     func testClearRemovesFilesThatCouldNotBeRead() async throws {
         let folder = try XCTUnwrap(QueueStore.defaultFolder)
