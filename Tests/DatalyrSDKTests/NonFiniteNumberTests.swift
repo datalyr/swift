@@ -13,6 +13,8 @@ final class NonFiniteNumberTests: XCTestCase {
         "float": -Float.infinity,
         "number": NSNumber(value: Double.nan),
         "decimal": NSDecimalNumber.notANumber,
+        "swiftDecimal": Decimal.nan,
+        "cgFloat": CGFloat.nan,
         "nested": ["nan": Double.nan, "kept": 1] as [String: Any],
         "list": [1.5, Double.nan] as [Any],
         "price": 9.99,
@@ -54,7 +56,7 @@ final class NonFiniteNumberTests: XCTestCase {
 
         let wire = client().transformForServerAPI(payload(odd, userProperties: ["ltv": Double.infinity, "plan": "pro"]))
         let props = try XCTUnwrap(wire["properties"] as? [String: Any])
-        for key in ["nan", "infinity", "float", "number", "decimal"] {
+        for key in ["nan", "infinity", "float", "number", "decimal", "swiftDecimal", "cgFloat"] {
             XCTAssertNil(props[key], "\(key) must be left out")
         }
         XCTAssertEqual(props["price"] as? Double, 9.99)
@@ -74,7 +76,12 @@ final class NonFiniteNumberTests: XCTestCase {
         await queue.enqueue(payload(odd))
         await queue.enqueue(payload(["price": 2.0]))
 
-        let saved = await DatalyrStorage.shared.getCodableArray(StorageKeys.eventQueue, type: QueuedEvent.self)
-        XCTAssertEqual(saved?.count, 3)
+        // What the next launch finds.
+        let relaunched = DatalyrEventQueue(httpClient: client(), config: QueueConfig(flushInterval: 3600),
+                                           startsNetworkMonitor: false)
+        await relaunched.waitForInitialization()
+        relaunched.setOnlineStatus(false)
+        XCTAssertEqual(relaunched.getStats().queueSize, 3)
+        await relaunched.clear()
     }
 }

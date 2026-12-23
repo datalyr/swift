@@ -127,7 +127,8 @@ internal func validateEventData(_ eventData: EventData?) -> Bool {
 /// dictionary. Mirrors AnyCodable's encoding (Date→ISO8601, URL→absoluteString) so
 /// the value-shape matches what actually ships on the wire. Used to keep
 /// JSONSerialization.data(withJSONObject:) from raising an uncatchable NSException
-///. Values that can't be represented are dropped rather than crashing.
+/// for them. The sender and the store use this one conversion, so a property has the same
+/// type either way. Values that can't be represented are dropped rather than crashing.
 internal func sanitizeForJSONObject(_ dict: [String: Any]) -> [String: Any] {
     var result: [String: Any] = [:]
     for (key, value) in dict {
