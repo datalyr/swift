@@ -153,6 +153,17 @@ internal class DatalyrStorage: Storage {
         return try? JSONDecoder().decode([ReadableElement<T>].self, from: data).compactMap(\.value)
     }
 
+    /// Stores an array whose elements are already JSON, in the form getCodableArraySync reads.
+    func setEncodedArraySync(_ key: String, elements: [Data]) {
+        var data = Data("[".utf8)
+        for (i, element) in elements.enumerated() {
+            if i > 0 { data.append(UInt8(ascii: ",")) }
+            data.append(element)
+        }
+        data.append(UInt8(ascii: "]"))
+        userDefaults.set(data, forKey: keyPrefix + key)
+    }
+
     func setCodableArraySync<T: Codable>(_ key: String, value: [T]) {
         guard let data = try? JSONEncoder().encode(value) else { return }
         userDefaults.set(data, forKey: keyPrefix + key)

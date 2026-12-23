@@ -411,20 +411,3 @@ internal enum HTTPError: Error, LocalizedError {
         }
     }
 }
-
-// MARK: - DispatchQueue Extension
-
-extension DispatchQueue {
-    func sync<T>(_ work: () throws -> T) async throws -> T {
-        return try await withCheckedThrowingContinuation { continuation in
-            self.sync {
-                do {
-                    let result = try work()
-                    continuation.resume(returning: result)
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
-        }
-    }
-}

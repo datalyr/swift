@@ -436,8 +436,6 @@ internal func refreshSessionId() async -> String {
     return newId
 }
 
-// MARK: - Network Type
-
 // MARK: - App Information
 
 /// Get app version

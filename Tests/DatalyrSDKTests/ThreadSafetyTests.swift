@@ -4,6 +4,11 @@ import XCTest
 /// Tests for thread safety of SDK components
 final class ThreadSafetyTests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        QueueOnDisk.clear() // flush() sends 100 events a minute: leftovers would make it wait
+    }
+
     // MARK: - HTTP Client Rate Limiter Tests
 
     func testRateLimiterConcurrentAccess() async throws {

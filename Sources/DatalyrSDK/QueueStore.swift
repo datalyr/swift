@@ -25,6 +25,9 @@ internal final class QueueStore {
     private let folder: URL
     /// What is on disk, by queue number.
     private var saved: [Int: Mark] = [:]
+    /// Bytes of each event on disk, by queue number.
+    private(set) var sizes: [Int: Int] = [:]
+    private(set) var totalSize = 0
     /// Files load() could not read.
     private var unreadable: [URL] = []
     /// The range of numbers seen by load(), files that could not be read included.
@@ -45,6 +48,8 @@ internal final class QueueStore {
     /// The stored events in queue order.
     func load() -> [QueuedEvent] {
         saved = [:]
+        sizes = [:]
+        totalSize = 0
         unreadable = []
         let files: [URL]
         do {
@@ -74,6 +79,7 @@ internal final class QueueStore {
             }
             event.queueNumber = number
             saved[number] = Mark(event)
+            setSize(data.count, number: number)
             events.append(event)
         }
         return events
@@ -98,6 +104,7 @@ internal final class QueueStore {
                 guard let data = try? encoder.encode(event) else { return }
                 if write(data, number: event.queueNumber) {
                     saved[event.queueNumber] = mark
+                    setSize(data.count, number: event.queueNumber)
                 } else {
                     complete = false
                 }
@@ -109,6 +116,7 @@ internal final class QueueStore {
                 complete = false
             } else {
                 saved[number] = nil
+                setSize(nil, number: number)
             }
         }
         return complete
@@ -117,6 +125,11 @@ internal final class QueueStore {
     func removeUnreadable() {
         unreadable.forEach { try? FileManager.default.removeItem(at: $0) }
         unreadable = []
+    }
+
+    private func setSize(_ size: Int?, number: Int) {
+        totalSize += (size ?? 0) - (sizes[number] ?? 0)
+        sizes[number] = size
     }
 
     private func write(_ data: Data, number: Int) -> Bool {

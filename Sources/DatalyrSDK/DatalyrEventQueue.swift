@@ -98,6 +98,10 @@ internal class DatalyrEventQueue {
     static let refusalWindow: TimeInterval = 600
     /// Dead-letter store capacity.
     static let maxDeadLetter = 100
+    /// Room on disk and in memory per place in the queue. An event can be larger than this,
+    /// so the queue is also limited by its total size, not only by its number of events.
+    static let bytesPerEvent = 32 * 1024
+    static let minQueueBytes = 1_000_000
 
     /// Drop reasons (keys of QueueStats.droppedEventsByReason).
     enum DropReason: String, CaseIterable {
@@ -181,12 +185,12 @@ internal class DatalyrEventQueue {
                 // the evicted one so it's replayed on the next launch rather than lost forever.
                 // All-critical → evict the oldest (still dead-lettered, capped at 100).
                 // An event being sent now stays: set aside, it would be sent twice.
-                let idx = queue.firstIndex(where: { !_sending.contains($0.queueNumber) && !Self.isCriticalEvent($0) })
-                    ?? queue.firstIndex(where: { !_sending.contains($0.queueNumber) })
-                    ?? 0
-                let removed = queue.remove(at: idx)
-                evicted = removed
-                debugLog("Queue full (\(config.maxQueueSize)); evicting \(removed.payload.eventName) → dead-letter")
+                // If all of them are being sent, the queue is one longer until they are gone.
+                if let idx = indexToEvict() {
+                    let removed = queue.remove(at: idx)
+                    evicted = removed
+                    debugLog("Queue full (\(config.maxQueueSize)); evicting \(removed.payload.eventName) → dead-letter")
+                }
             }
 
             queuedEvent.queueNumber = nextNumber
@@ -205,10 +209,41 @@ internal class DatalyrEventQueue {
 
         // Persist to storage (outside lock)
         persistQueue()
+        await makeRoomForLargeEvents()
 
         // Send right away if online
         guard shouldFlush else { return nil }
         return Task { [weak self] in await self?.processQueue() }
+    }
+
+    /// The oldest event that is not being sent, revenue and installs last. Under queueLock.
+    private func indexToEvict() -> Int? {
+        queue.firstIndex(where: { !_sending.contains($0.queueNumber) && !Self.isCriticalEvent($0) })
+            ?? queue.firstIndex(where: { !_sending.contains($0.queueNumber) })
+    }
+
+    /// Sets the oldest events aside while the queue takes more room than it may.
+    private func makeRoomForLargeEvents() async {
+        let limit = max(config.maxQueueSize * Self.bytesPerEvent, Self.minQueueBytes)
+        let evicted: [QueuedEvent] = saveLock.withLock {
+            guard store.totalSize > limit else { return [] }
+            return queueLock.withLock {
+                var bytes = queue.reduce(0) { $0 + (store.sizes[$1.queueNumber] ?? 0) }
+                var out: [QueuedEvent] = []
+                while bytes > limit, queue.count > 1, let idx = indexToEvict() {
+                    let event = queue.remove(at: idx)
+                    bytes -= store.sizes[event.queueNumber] ?? 0
+                    out.append(event)
+                }
+                return out
+            }
+        }
+        guard !evicted.isEmpty else { return }
+        debugLog("Queue over \(limit) bytes; evicting \(evicted.count) event(s) → dead-letter")
+        for event in evicted {
+            await deadLetter(event, reason: DatalyrQueueError.evicted(queueSize: config.maxQueueSize))
+        }
+        persistQueue()
     }
 
     /// revenue/conversion events protected from queue-overflow eviction — the offline
@@ -362,14 +397,17 @@ internal class DatalyrEventQueue {
         // Order: the replayed events are saved in the queue FIRST and only
         // then removed from the dead-letter store, so a kill in between leaves them in both
         // places (sent once more, deduplicated by event id on the server), never in neither.
-        let dead = ledger.deadLetterEntries()
+        var dead = ledger.deadLetterEntries()
         if !dead.isEmpty {
             let now = Date().timeIntervalSince1970
             var replays: [QueuedEvent] = []
             var dropped = 0
             let queuedIds: Set<String> = queueLock.withLock { Set(queue.map { $0.payload.eventId }) }
+            // In both places (earlier kill): the queue has it on disk, so this copy goes now.
+            // Later it could be mistaken for one that was set aside again in the meantime.
+            ledger.removeDeadLetters(dead.filter { queuedIds.contains($0.payload.eventId) })
+            dead.removeAll { queuedIds.contains($0.payload.eventId) }
             for event in dead {
-                if queuedIds.contains(event.payload.eventId) { continue } // already queued (earlier kill)
                 let age = now - event.timestamp
                 if event.replayCount >= Self.maxDeadLetterReplays || age > Self.maxDeadLetterAge {
                     dropped += 1
@@ -381,7 +419,7 @@ internal class DatalyrEventQueue {
             if !replays.isEmpty {
                 queueLock.withLock { putInFront(replays) }
             }
-            persistQueue { [ledger, afterReplayPersistForTesting] in
+            persistQueue { [dead, ledger, afterReplayPersistForTesting] in
                 afterReplayPersistForTesting?()
                 if dropped > 0 {
                     ledger.countDrop(.deadLetterExpired, dropped)
@@ -633,9 +671,10 @@ internal class DatalyrEventQueue {
     private func deadLetter(_ event: QueuedEvent, reason: Error) async {
         // Over capacity: the oldest non-critical entry goes first (a purchase or install
         // outlives analytics events), and every drop is counted — all under the ledger lock.
-        let overflow = ledger.appendDeadLetter(event, capacity: Self.maxDeadLetter, isCritical: Self.isCriticalEvent)
+        let overflow = ledger.appendDeadLetter(event, capacity: Self.maxDeadLetter,
+                                               maxBytes: Self.maxDeadLetter * Self.bytesPerEvent, isCritical: Self.isCriticalEvent)
         if overflow > 0 {
-            errorLog("Dead-letter store full (\(Self.maxDeadLetter)); dropped \(overflow) event(s)")
+            errorLog("Dead-letter store full; dropped \(overflow) event(s)")
         }
         onDeadLetter?(event, reason)
     }
@@ -693,5 +732,3 @@ public enum DatalyrQueueError: LocalizedError {
         }
     }
 }
-
-// MARK: - DispatchQueue Extension
