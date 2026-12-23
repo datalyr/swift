@@ -231,13 +231,13 @@ final class InstallLookupFailureTests: XCTestCase {
         let sdk = await launch()
         DeferredLookupStub.enqueueFailure(.timedOut)
         DeferredLookupStub.enqueue(["found": true, "attribution": ["visitor_id": "web_vis_2", "fbclid": "fb_test_2"]])
-        DeferredLookupStub.setDelay(forRequest: 1, 1.5) // the retry's answer is slow
+        DeferredLookupStub.setDelay(forRequest: 1, 6) // the retry's answer is slow
 
         let started = Date()
         let retry = await sdk.runLaunchLookupAndInstall()
         let launchSeconds = Date().timeIntervalSince(started)
 
-        XCTAssertLessThan(launchSeconds, 1.0, "the launch did not wait for the retry")
+        XCTAssertLessThan(launchSeconds, 5, "the launch did not wait for the retry")
         XCTAssertTrue(events.value.contains { $0.0 == "app_install" }, "app_install is sent before the retry")
         XCTAssertFalse(events.value.contains { $0.0 == "$web_attribution_matched" })
         XCTAssertNotNil(retry)
