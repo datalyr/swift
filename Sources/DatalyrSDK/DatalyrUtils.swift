@@ -127,7 +127,8 @@ internal func validateEventData(_ eventData: EventData?) -> Bool {
 /// dictionary. Mirrors AnyCodable's encoding (Date→ISO8601, URL→absoluteString) so
 /// the value-shape matches what actually ships on the wire. Used to keep
 /// JSONSerialization.data(withJSONObject:) from raising an uncatchable NSException
-///. Values that can't be represented are dropped rather than crashing.
+/// for them. AnyCodable.encode, which the store uses, follows the same rules, so a property
+/// has the same type either way (ValueTypesTests compares the two). Values that can't be represented are dropped rather than crashing.
 internal func sanitizeForJSONObject(_ dict: [String: Any]) -> [String: Any] {
     var result: [String: Any] = [:]
     for (key, value) in dict {
@@ -138,22 +139,30 @@ internal func sanitizeForJSONObject(_ dict: [String: Any]) -> [String: Any] {
     return result
 }
 
+/// True for a Swift Bool and for an NSNumber made from one (React Native and Objective-C code
+/// passes those). `as? Int` turns such an NSNumber into 1 or 0, and `is Bool` also accepts
+/// the plain numbers 1 and 0.
+internal func isBoolean(_ value: Any) -> Bool {
+    guard value is Bool else { return false }
+    return CFGetTypeID(value as AnyObject) == CFBooleanGetTypeID()
+}
+
 private func sanitizeJSONValue(_ value: Any) -> Any? {
     // Unwrap AnyCodable
     if let anyCodable = value as? AnyCodable {
         return sanitizeJSONValue(anyCodable.value)
     }
     // JSON-native primitives pass through unchanged.
-    if value is String || value is Bool { return value }
+    if value is String || isBoolean(value) { return value }
     if let v = value as? Int { return v }
     // NaN and infinity have no JSON form: left out, like nil.
     if let v = value as? Double { return v.isFinite ? v : nil }
     if let v = value as? Float { return v.isFinite ? Double(v) : nil }
     if let v = value as? UInt { return Int(exactly: v) ?? Int(v & UInt(Int.max)) }
-    // NSNumber (covers JSON-decoded numbers and bridged Int/Double) — keep numeric.
+    // Decimal, CGFloat, Int64 and the like: keep numeric.
     if let v = value as? NSNumber { return v.doubleValue.isFinite ? v : nil }
     // SDK-supported non-JSON types → their wire representation.
-    if let date = value as? Date { return DateFormatter.iso8601.string(from: date) }
+    if let date = value as? Date { return ISO8601DateFormatter().string(from: date) }
     if let url = value as? URL { return url.absoluteString }
     if let uuid = value as? UUID { return uuid.uuidString }
     // Collections — recurse.

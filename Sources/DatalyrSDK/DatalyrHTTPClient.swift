@@ -362,7 +362,7 @@ internal class DatalyrHTTPClient {
         result["anonymousId"] = payload.anonymousId ?? payload.visitorId
 
         // Add properties (sanitized for JSON compatibility)
-        var properties: [String: Any] = sanitizeForJSON(payload.eventData ?? [:])
+        var properties: [String: Any] = sanitizeForJSONObject(payload.eventData ?? [:])
         properties["sessionId"] = payload.sessionId
         properties["source"] = payload.source ?? "mobile_app"
         if let deviceCtx = payload.deviceContext,
@@ -386,61 +386,11 @@ internal class DatalyrHTTPClient {
             "session_id": payload.sessionId
         ]
         if let userProperties = payload.userProperties {
-            context["userProperties"] = sanitizeForJSON(userProperties)
+            context["userProperties"] = sanitizeForJSONObject(userProperties)
         }
         result["context"] = context
 
         return result
-    }
-
-    /// Recursively sanitize a dictionary to only contain JSON-compatible types
-    private func sanitizeForJSON(_ dict: [String: Any]) -> [String: Any] {
-        var result: [String: Any] = [:]
-        for (key, value) in dict {
-            if let sanitized = sanitizeValue(value) {
-                result[key] = sanitized
-            }
-        }
-        return result
-    }
-
-    /// Sanitize a single value for JSON compatibility
-    private func sanitizeValue(_ value: Any) -> Any? {
-        // Unwrap AnyCodable
-        if let anyCodable = value as? AnyCodable {
-            return sanitizeValue(anyCodable.value)
-        }
-        // Primitives
-        if let v = value as? String { return v }
-        if let v = value as? Int { return v }
-        // UInt is NOT caught by `as? Int` in Swift — without this it falls through to the
-        // "\(value)" last-resort below and ships as a STRING. att_status (ATT status 0-3,
-        // a UInt) was being sent as "0"/"3" instead of a number. Keep it numeric.
-        if let v = value as? UInt { return Int(exactly: v) ?? Int(v & UInt(Int.max)) }
-        // NaN and infinity have no JSON form, and JSONSerialization answers them with an
-        // Objective-C exception Swift cannot catch: the property is left out instead.
-        if let v = value as? Double { return v.isFinite ? v : nil }
-        if let v = value as? Bool { return v }
-        if let v = value as? Float { return v.isFinite ? Double(v) : nil }
-        if let v = value as? NSNumber, !v.doubleValue.isFinite { return nil } // CGFloat, Decimal
-        // Collections
-        if let dict = value as? [String: Any] {
-            return sanitizeForJSON(dict)
-        }
-        if let arr = value as? [Any] {
-            return arr.compactMap { sanitizeValue($0) }
-        }
-        // Null
-        if value is NSNull { return nil }
-        // Optional nil check
-        let mirror = Mirror(reflecting: value)
-        if mirror.displayStyle == .optional && mirror.children.isEmpty {
-            return nil
-        }
-        // Last resort — string conversion
-        let str = "\(value)"
-        if str == "nil" || str == "Optional(nil)" { return nil }
-        return str
     }
 }
 
