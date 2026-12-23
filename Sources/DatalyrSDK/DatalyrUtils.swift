@@ -83,11 +83,11 @@ internal func validateEventName(_ eventName: String) -> Bool {
     return eventName.rangeOfCharacter(from: validCharacterSet.inverted) == nil
 }
 
-/// Validate event data
 /// Largest event data in bytes of JSON, the same as in the React Native SDK. The server
 /// refuses larger events.
 internal let maxEventDataBytes = 200_000
 
+/// Validate event data
 internal func validateEventData(_ eventData: EventData?) -> Bool {
     guard let eventData = eventData else { return true }
 
