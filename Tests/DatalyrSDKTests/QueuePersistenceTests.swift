@@ -195,6 +195,35 @@ final class QueuePersistenceTests: XCTestCase {
         XCTAssertNil(left, "delivered, so the next launch must not find them")
     }
 
+    /// Large events take the room of several: the queue and the list of events set aside stay
+    /// within the size that their number of places had with events of 32 KB, and every event is
+    /// waiting, set aside or counted.
+    func testLargeEventsAreLimitedByTheirTotalSize() async throws {
+        let client = DatalyrHTTPClient(endpoint: "https://ingest.example.invalid/track", config: HTTPClientConfig(apiKey: "dk_fake"))
+        let queue = DatalyrEventQueue(httpClient: client, config: QueueConfig(maxQueueSize: 100, flushInterval: 3600), startsNetworkMonitor: false)
+        queue.setOnlineStatus(false)
+        let before = QueueLedger.shared.dropCounts()["dead_letter_full"] ?? 0
+        let large = String(repeating: "x", count: 190_000)
+        for i in 0..<40 {
+            await queue.enqueue(EventPayload(workspaceId: "", visitorId: "v", anonymousId: "a", sessionId: "s", eventId: "e\(i)",
+                                             eventName: i == 0 ? "purchase" : "view", eventData: ["cart": large]))
+        }
+
+        let folder = try XCTUnwrap(QueueStore.defaultFolder)
+        let onDisk = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])
+            .reduce(0) { $0 + (try $1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
+        let limit = 100 * 32 * 1024
+        XCTAssertLessThanOrEqual(onDisk, limit)
+        XCTAssertGreaterThan(onDisk, limit - 200_000)
+        let stored = await DatalyrStorage.shared.getData(StorageKeys.deadLetterQueue)
+        let aside = try XCTUnwrap(stored)
+        XCTAssertLessThanOrEqual(aside.count, limit + 100)
+        XCTAssertEqual(savedIds().first, "e0", "the purchase stays")
+        XCTAssertEqual(savedIds().last, "e39")
+        let dropped = (QueueLedger.shared.dropCounts()["dead_letter_full"] ?? 0) - before
+        XCTAssertEqual(savedIds().count + QueueLedger.shared.deadLetterEntries().count + dropped, 40)
+    }
+
     /// clear() also removes a file that could not be read at launch.
     func testClearRemovesFilesThatCouldNotBeRead() async throws {
         let folder = try XCTUnwrap(QueueStore.defaultFolder)

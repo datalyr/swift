@@ -50,21 +50,25 @@ internal final class QueueLedger {
 
     // MARK: Dead-letter store
 
-    /// Appends `event`. Over `capacity`, drops the oldest entry for which `isCritical` is
-    /// false (else the oldest), and counts each drop as `dead_letter_full`. Returns how many
+    /// Appends `event`. Over `capacity` or `maxBytes`, drops the oldest entry for which
+    /// `isCritical` is false (else the oldest), and counts each drop as `dead_letter_full`. Returns how many
     /// entries were dropped.
     @discardableResult
-    func appendDeadLetter(_ event: QueuedEvent, capacity: Int, isCritical: (QueuedEvent) -> Bool) -> Int {
+    func appendDeadLetter(_ event: QueuedEvent, capacity: Int, maxBytes: Int = .max, isCritical: (QueuedEvent) -> Bool) -> Int {
         locked {
             var dl = storage.getCodableArraySync(StorageKeys.deadLetterQueue, type: QueuedEvent.self) ?? []
             dl.append(event)
+            let encoder = JSONEncoder()
+            var entries = dl.map { (event: $0, data: (try? encoder.encode($0)) ?? Data()) }
+            var bytes = entries.reduce(0) { $0 + $1.data.count }
             var overflow = 0
-            while dl.count > capacity {
-                let idx = dl.firstIndex(where: { !isCritical($0) }) ?? 0
-                dl.remove(at: idx)
+            while entries.count > capacity || (bytes > maxBytes && entries.count > 1) {
+                let idx = entries.firstIndex(where: { !isCritical($0.event) }) ?? 0
+                bytes -= entries.remove(at: idx).data.count
                 overflow += 1
             }
-            storage.setCodableArraySync(StorageKeys.deadLetterQueue, value: dl)
+            // An event that has no stored form cannot be kept (it is empty here).
+            storage.setEncodedArraySync(StorageKeys.deadLetterQueue, elements: entries.map(\.data).filter { !$0.isEmpty })
             if overflow > 0 {
                 let key = Self.dropCountKey(.deadLetterFull)
                 storage.setDoubleSync(key, value: Double(Int(storage.getDoubleSync(key) ?? 0) + overflow))
