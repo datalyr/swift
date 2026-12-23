@@ -84,6 +84,10 @@ internal func validateEventName(_ eventName: String) -> Bool {
 }
 
 /// Validate event data
+/// Largest event data in bytes of JSON, the same as in the React Native SDK. The server
+/// refuses larger events.
+internal let maxEventDataBytes = 200_000
+
 internal func validateEventData(_ eventData: EventData?) -> Bool {
     guard let eventData = eventData else { return true }
 
@@ -109,9 +113,8 @@ internal func validateEventData(_ eventData: EventData?) -> Bool {
     // Check data size (approximate)
     do {
         let jsonData = try JSONSerialization.data(withJSONObject: jsonSafe)
-        // Limit to 32KB per event
-        guard jsonData.count <= 32 * 1024 else {
-            errorLog("Event data too large: \(jsonData.count) bytes (max 32KB)")
+        guard jsonData.count <= maxEventDataBytes else {
+            errorLog("Event data too large: \(jsonData.count) bytes (max \(maxEventDataBytes))")
             return false
         }
     } catch {

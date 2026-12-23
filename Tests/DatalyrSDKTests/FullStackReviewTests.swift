@@ -19,6 +19,9 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertTrue(validateEventData(["a": 1, "b": "two", "c": true]))
         // nil is fine.
         XCTAssertTrue(validateEventData(nil))
+        // A large cart fits; what the server would refuse does not.
+        XCTAssertTrue(validateEventData(["items": String(repeating: "x", count: 150_000)]))
+        XCTAssertFalse(validateEventData(["items": String(repeating: "x", count: 200_001)]))
     }
 
     func testFSR1_sanitizeForJSONObjectProducesJSONSafeShape() {
