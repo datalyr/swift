@@ -40,7 +40,8 @@ jobs:
             | grep -E "^Test Case|error:|\*\* TEST|Executed"
 
   # The SDK as an app gets it. The oldest and the newest Xcode that GitHub offers: a compiler
-  # change must not reach customers first.
+  # change must not reach customers first. When GitHub removes a version, this job says that
+  # the developer directory does not exist: choose the next one.
   package:
     name: package (${{ matrix.xcode }})
     strategy:
@@ -67,9 +68,19 @@ jobs:
         with:
           persist-credentials: false
       - run: pod lib lint DatalyrSDK.podspec --platforms=ios --allow-warnings
+      - name: No dependencies, and the privacy manifest is in the pod
+        run: |
+          set -euo pipefail
+          pod ipc spec DatalyrSDK.podspec | python3 -c '
+          import json, sys
+          spec = json.load(sys.stdin)
+          assert not spec.get("dependencies"), "the pod must not depend on other pods"
+          assert "PrivacyInfo.xcprivacy" in json.dumps(spec["resource_bundles"]), "no privacy manifest"'
 
-  # Nothing public may disappear or change its form since the newest release. A deliberate
-  # change goes in .github/api-changes.txt, one line per message, with a new major version.
+  # Nothing public may disappear or change its form since the newest release. (API that exists
+  # on iOS only is checked by the job `package`.) A reviewed exception goes in
+  # .github/api-changes.txt, one line per message; if apps have to change their code for it,
+  # the release needs a new major version.
   public-api:
     runs-on: macos-15
     timeout-minutes: 20
