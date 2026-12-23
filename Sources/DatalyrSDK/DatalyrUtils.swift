@@ -83,6 +83,10 @@ internal func validateEventName(_ eventName: String) -> Bool {
     return eventName.rangeOfCharacter(from: validCharacterSet.inverted) == nil
 }
 
+/// Largest event data in bytes of JSON, the same as in the React Native SDK. The server
+/// refuses larger events.
+internal let maxEventDataBytes = 200_000
+
 /// Validate event data
 internal func validateEventData(_ eventData: EventData?) -> Bool {
     guard let eventData = eventData else { return true }
@@ -109,9 +113,8 @@ internal func validateEventData(_ eventData: EventData?) -> Bool {
     // Check data size (approximate)
     do {
         let jsonData = try JSONSerialization.data(withJSONObject: jsonSafe)
-        // Limit to 32KB per event
-        guard jsonData.count <= 32 * 1024 else {
-            errorLog("Event data too large: \(jsonData.count) bytes (max 32KB)")
+        guard jsonData.count <= maxEventDataBytes else {
+            errorLog("Event data too large: \(jsonData.count) bytes (max \(maxEventDataBytes))")
             return false
         }
     } catch {
@@ -319,11 +322,9 @@ internal func getCarrierName() -> String? {
 
 /// Current ISO-3166-1 alpha-2 country code derived from device locale.
 ///
-/// Server webhooks (Superwall/RevenueCat) have NULL geo on their own row; only
-/// the matched web visitor's lander pageview carries geo via the bridge. For
+/// Purchases reported by RevenueCat or Superwall carry no location. For
 /// users who skip a web prelander entirely, device locale is the only
-/// zero-config country signal. meta.js USER_DATA_PATHS.country picks up
-/// top-level `country` and hashes it for CAPI's `country` match key.
+/// zero-config country signal.
 ///
 /// Prefers Locale.region.identifier (iOS 16+); falls back to parsing
 /// Locale.current.identifier ("en_US" → "US") for older OS versions. Returns
@@ -445,15 +446,6 @@ internal func refreshSessionId() async -> String {
     return newId
 }
 
-// MARK: - Network Type
-
-/// Get current network type
-internal func getNetworkType() -> String {
-    // This would require additional permissions and frameworks
-    // For now, return "unknown"
-    return "unknown"
-}
-
 // MARK: - App Information
 
 /// Get app version
@@ -464,11 +456,6 @@ internal func getAppVersion() -> String {
 /// Get app build number
 internal func getAppBuildNumber() -> String {
     return Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-}
-
-/// Get bundle identifier
-internal func getBundleId() -> String {
-    return Bundle.main.bundleIdentifier ?? "unknown"
 }
 
 // MARK: - Date Formatters
@@ -526,7 +513,6 @@ internal enum StorageKeys {
     static let deferredLookupATTMissReportedStatus = "datalyr_deferred_lookup_att_miss_reported_status"
     /// Set once the IP echo token was asked for on this install (at most once per install).
     static let ipEchoAttempted = "datalyr_ip_echo_attempted"
-    static let installTracked = "datalyr_install_tracked"
     /// The first-launch install classification (InstallClassification JSON), decided once.
     static let installClass = "datalyr_install_class"
     /// Set when this device's first SDK launch was an existing user: its Search Ads data is an old install's.

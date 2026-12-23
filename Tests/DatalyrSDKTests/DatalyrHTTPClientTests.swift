@@ -62,21 +62,15 @@ final class DatalyrHTTPClientTests: XCTestCase {
         XCTAssertEqual(wire["anonymousId"] as? String, "anon_1")
         XCTAssertNil(wire["userId"], "anonymous mobile events must not fabricate an identified user")
 
-        // IOS-31: session_id MUST be in `context` (where ingest handleServerTrack reads it),
-        // not only in properties — otherwise ingest synthesizes its own session id.
+        // session_id MUST be in `context`, where the server reads it,
+        // not only in properties.
         let context = wire["context"] as? [String: Any]
         XCTAssertEqual(context?["session_id"] as? String, "sess_xyz",
-                       "session_id must travel in context for ingest to use the SDK session")
-        // IOS-33/IOS-20: library version must not be the stale hardcoded 2.1.1.
-        // Asserted against the shared constant, NOT a literal — a literal here
-        // has to be hand-bumped every release, which is the same failure mode
-        // that let context.version freeze at 2.1.1 for four releases while
-        // sdk_version moved. See DatalyrVersionTests for the cross-field guard.
+                       "session_id must travel in context")
         XCTAssertEqual(context?["version"] as? String, DatalyrVersion.current)
         XCTAssertEqual(context?["source"] as? String, "mobile_app")
 
-        // properties carry the eventData + sessionId + source; the click-ids survive
-        // (handleServerTrack spreads ...props into event_data).
+        // properties carry the eventData + sessionId + source; the click-ids survive.
         let props = wire["properties"] as? [String: Any]
         XCTAssertEqual(props?["fbclid"] as? String, "fb_abc")
         XCTAssertEqual(props?["_fbp"] as? String, "fb.1.2.3")
@@ -93,8 +87,6 @@ final class DatalyrHTTPClientTests: XCTestCase {
 
     func testClientConfiguration() {
         let config = HTTPClientConfig(
-            maxRetries: 5,
-            retryDelay: 2.0,
             timeout: 30.0,
             apiKey: "test_key",
             workspaceId: "ws_123",
@@ -102,8 +94,6 @@ final class DatalyrHTTPClientTests: XCTestCase {
             debug: true
         )
 
-        XCTAssertEqual(config.maxRetries, 5)
-        XCTAssertEqual(config.retryDelay, 2.0)
         XCTAssertEqual(config.timeout, 30.0)
         XCTAssertEqual(config.apiKey, "test_key")
         XCTAssertEqual(config.workspaceId, "ws_123")
@@ -114,8 +104,6 @@ final class DatalyrHTTPClientTests: XCTestCase {
     func testDefaultConfiguration() {
         let config = HTTPClientConfig(apiKey: "test_key")
 
-        XCTAssertEqual(config.maxRetries, 3, "Default max retries should be 3")
-        XCTAssertEqual(config.retryDelay, 1.0, "Default retry delay should be 1.0")
         XCTAssertEqual(config.timeout, 15.0, "Default timeout should be 15.0")
         XCTAssertTrue(config.useServerTracking, "Server tracking should be enabled by default")
         XCTAssertFalse(config.debug, "Debug should be disabled by default")
@@ -175,18 +163,6 @@ final class DatalyrHTTPClientTests: XCTestCase {
         }
     }
 
-    // MARK: - Batch Sending Tests
-
-    func testBatchSendReturnsResponsesForAllPayloads() async throws {
-        let client = createTestClient()
-
-        let payloads = (0..<5).map { createTestPayload(eventName: "batch_event_\($0)") }
-
-        let responses = await client.sendBatch(payloads)
-
-        XCTAssertEqual(responses.count, payloads.count, "Should return response for each payload")
-    }
-
     // MARK: - Response Handling Tests
 
     func testHTTPResponseStructure() {
@@ -208,14 +184,12 @@ final class DatalyrHTTPClientTests: XCTestCase {
         let invalidURL = HTTPError.invalidURL
         let invalidResponse = HTTPError.invalidResponse
         let authError = HTTPError.authenticationFailed
-        let rateLimitError = HTTPError.rateLimitExceeded
         let httpError = HTTPError.httpError(500, "Internal Server Error")
 
         // Verify error descriptions exist
         XCTAssertFalse(invalidURL.localizedDescription.isEmpty)
         XCTAssertFalse(invalidResponse.localizedDescription.isEmpty)
         XCTAssertFalse(authError.localizedDescription.isEmpty)
-        XCTAssertFalse(rateLimitError.localizedDescription.isEmpty)
         XCTAssertFalse(httpError.localizedDescription.isEmpty)
         XCTAssertTrue(httpError.localizedDescription.contains("500"))
     }

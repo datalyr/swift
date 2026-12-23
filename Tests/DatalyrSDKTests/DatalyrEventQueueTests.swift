@@ -8,7 +8,7 @@ final class DatalyrEventQueueTests: XCTestCase {
     // and size-limit assertions. Wipe the persisted queues before every test for isolation.
     override func setUp() async throws {
         try await super.setUp()
-        await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
+        QueueOnDisk.clear()
         await DatalyrStorage.shared.removeValue(StorageKeys.deadLetterQueue)
         IngestStub.install()
     }
@@ -138,7 +138,7 @@ final class DatalyrEventQueueTests: XCTestCase {
         XCTAssertLessThanOrEqual(stats.queueSize, 5, "Queue should respect max size limit")
     }
 
-    // TR-05: overflow evictions are routed to the dead-letter store (replayed next launch),
+    // overflow evictions are routed to the dead-letter store (replayed next launch),
     // not silently dropped.
     func testOverflowEvictionGoesToDeadLetter() async throws {
         let config = HTTPClientConfig(apiKey: "test_api_key", debug: true)
@@ -157,7 +157,7 @@ final class DatalyrEventQueueTests: XCTestCase {
         XCTAssertEqual(dead.count, 2, "the 2 evicted overflow events should be dead-lettered, not lost")
     }
 
-    // TR-05: a purchase (critical) is retained across overflow — cheaper analytics events are
+    // a purchase (critical) is retained across overflow — cheaper analytics events are
     // evicted first, so the purchase never becomes the dead-lettered/dropped one.
     func testOverflowKeepsPurchaseEvictsAnalytics() async throws {
         let config = HTTPClientConfig(apiKey: "test_api_key", debug: true)
@@ -199,7 +199,7 @@ final class DatalyrEventQueueTests: XCTestCase {
         await queue.waitForInitialization()
 
         XCTAssertEqual(queue.getStats().queueSize, 1, "dead-letter entry should be replayed into the queue")
-        let persisted = await DatalyrStorage.shared.getCodableArray(StorageKeys.eventQueue, type: QueuedEvent.self) ?? []
+        let persisted = QueueOnDisk.events()
         XCTAssertEqual(persisted.first?.replayCount, 2, "replayCount must be incremented on replay")
         XCTAssertEqual(persisted.first?.retryCount, 0, "retryCount must be reset for a fresh delivery window")
         let dead = await DatalyrStorage.shared.getCodableArray(StorageKeys.deadLetterQueue, type: QueuedEvent.self)
@@ -222,7 +222,7 @@ final class DatalyrEventQueueTests: XCTestCase {
         await queue.waitForInitialization()
 
         XCTAssertEqual(queue.getStats().queueSize, 1, "only the fresh, under-cap entry is replayed")
-        let persisted = await DatalyrStorage.shared.getCodableArray(StorageKeys.eventQueue, type: QueuedEvent.self) ?? []
+        let persisted = QueueOnDisk.events()
         XCTAssertEqual(persisted.map { $0.payload.eventName }, ["fresh"])
         let dead = await DatalyrStorage.shared.getCodableArray(StorageKeys.deadLetterQueue, type: QueuedEvent.self)
         XCTAssertTrue(dead == nil || dead!.isEmpty, "dropped entries are not kept in the dead-letter store either")

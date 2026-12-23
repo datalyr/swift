@@ -7,6 +7,7 @@ final class ThreadSafetyTests: XCTestCase {
     override func setUp() {
         super.setUp()
         IngestStub.install()
+        QueueOnDisk.clear() // flush() sends 100 events a minute: leftovers would make it wait
     }
 
     override func tearDown() {
@@ -45,7 +46,7 @@ final class ThreadSafetyTests: XCTestCase {
         XCTAssertTrue(true, "Concurrent rate limiter access did not crash")
     }
 
-    // 9.B.1: past window capacity the limiter must WAIT (backpressure), never throw — the
+    // past window capacity the limiter must WAIT (backpressure), never throw — the
     // old fixed-window checkLimit() threw rateLimitExceeded, which shouldRetry() classified
     // as non-retryable, so the queue burned a retry per drain pass and dead-lettered backlog
     // events (including purchases). Tiny window so the test runs in ~1s.
@@ -64,7 +65,7 @@ final class ThreadSafetyTests: XCTestCase {
         XCTAssertLessThan(elapsed, 5.0, "Limiter waits must be bounded")
     }
 
-    // 9.B.1 invariant: a burst of 3x window capacity must eventually get a slot for EVERY
+    // A burst of 3x window capacity must eventually get a slot for EVERY
     // event — zero dropped — just slower. Concurrent waiters model the queue draining an
     // offline (airplane-mode) backlog in one burst.
     func testRateLimiterBurstDeliversAllSlots() async {
@@ -80,6 +81,25 @@ final class ThreadSafetyTests: XCTestCase {
         }
 
         XCTAssertEqual(completed, 30, "Every burst event must eventually get a slot")
+    }
+
+    /// Sends counted before the clock was moved back must not fill the window until the
+    /// clock has caught up: each event would wait for the two-window bound.
+    func testRateLimiterForgetsSendsFromBeforeTheClockMovedBack() async {
+        final class Clock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var offset: TimeInterval = 0
+            var now: TimeInterval { lock.withLock { Date().timeIntervalSince1970 + offset } }
+            func moveBack(_ s: TimeInterval) { lock.withLock { offset -= s } }
+        }
+        let clock = Clock()
+        let limiter = RateLimiter(maxRequestsPerWindow: 5, window: 5, now: { clock.now })
+        for _ in 0..<5 { await limiter.waitForSlot() }
+        clock.moveBack(24 * 60 * 60)
+
+        let start = Date()
+        await limiter.waitForSlot()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 4)
     }
 
     // MARK: - Event Queue Thread Safety Tests
