@@ -596,7 +596,7 @@ internal class UnifiedAttributionTracker {
 
 // MARK: - Non-iOS fallback
 // SKAdNetwork is iOS-only. Provide a no-op UnifiedAttributionTracker so the package still
-// compiles for the other declared platforms (macOS/tvOS/watchOS hosts, `swift build` on a Mac).
+// compiles on a Mac (`swift build`).
 internal class UnifiedAttributionTracker {
     static let shared = UnifiedAttributionTracker()
     private init() {}
