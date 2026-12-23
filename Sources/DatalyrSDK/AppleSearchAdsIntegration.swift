@@ -71,10 +71,10 @@ public class AppleSearchAdsIntegration {
     /// (no re-fetch from Apple on every cold start).
     public static let persistenceKey = "datalyr_asa_attribution"
 
-    private var attributionData: AppleSearchAdsAttribution?
-    private var fetched: Bool = false
-    private var available: Bool = false
-    private var debug: Bool = false
+    @Locked private var attributionData: AppleSearchAdsAttribution?
+    @Locked private var fetched: Bool = false
+    @Locked private var available: Bool = false
+    @Locked private var debug: Bool = false
     private let storage = DatalyrStorage.shared
 
     /// Invoked once when a network fetch completes with a positive attribution. The SDK uses

@@ -25,7 +25,7 @@ public class DatalyrSDK {
 
     // MARK: - Private Properties
 
-    private var initialized = false
+    @Locked private var initialized = false
     /// Claimed (under preInitLock) at the very start of initialize() so a concurrent/re-entrant
     /// initialize() returns early instead of running the whole async setup twice. `initialized`
     /// itself isn't set until the end of init, so it can't be the double-entry gate.
@@ -46,21 +46,21 @@ public class DatalyrSDK {
         case identify(userId: String, properties: UserProperties?, provisional: Bool)
         case alias(newUserId: String, previousId: String?)
     }
-    internal var config: DatalyrConfig?
-    private var httpClient: DatalyrHTTPClient?
-    private var eventQueue: DatalyrEventQueue?
+    @Locked internal var config: DatalyrConfig?
+    @Locked private var httpClient: DatalyrHTTPClient?
+    @Locked private var eventQueue: DatalyrEventQueue?
     // internal (not private) so DatalyrSDK+Public.handleDeepLink can reach the real parser.
-    var attributionManager: AttributionManager?
+    @Locked var attributionManager: AttributionManager?
     /// How this device's first SDK launch was classified (nil once the install was tracked).
-    var installClassification: InstallClassification?
+    @Locked var installClassification: InstallClassification?
     /// This device's first SDK launch was an existing user's (persisted): no Search Ads data on its events.
-    private var existingUserInstall = false
-    private var autoEventsManager: AutoEventsManager?
+    @Locked private var existingUserInstall = false
+    @Locked private var autoEventsManager: AutoEventsManager?
     
     // Session and user data
-    private var visitorId: String = ""
-    private var anonymousId: String = ""  // Persistent anonymous identifier
-    private var sessionId: String = ""
+    @Locked private var visitorId: String = ""
+    @Locked private var anonymousId: String = ""  // Persistent anonymous identifier
+    @Locked private var sessionId: String = ""
     // Current user, behind identityStateLock: every track() (any thread) reads it, and
     // identify/alias/reset write it. `_currentUserIsProvisional` is true while the user id
     // is the app's own pre-login id, set by `identify(_:properties:provisional: true)`;
@@ -90,7 +90,7 @@ public class DatalyrSDK {
     /// "no signed-in user" check could overwrite an identify(account) that ran while it
     /// was suspended, and a reset could rotate ids under a half-built $identify.
     private let identityMutex = AsyncMutex()
-    private var userProperties: UserProperties = [:]
+    @Locked private var userProperties: UserProperties = [:]
 
     /// Handlers registered with syncRevenueCatAttributes / syncSuperwallAttributes. One
     /// of each; a new registration replaces the previous handler.
@@ -99,12 +99,12 @@ public class DatalyrSDK {
     private var superwallSyncHandler: (([String: String]) -> Void)?
     
     // SKAdNetwork conversion value encoder
-    private var conversionEncoder: ConversionValueEncoder?
+    @Locked private var conversionEncoder: ConversionValueEncoder?
     // Once-per-process guard for the missing-skadTemplate warning.
-    private var warnedMissingSkadTemplate = false
+    @Locked private var warnedMissingSkadTemplate = false
 
     // Platform integrations (Apple Search Ads, IDFA/ATT)
-    private var platformIntegrationManager: PlatformIntegrationManager?
+    @Locked private var platformIntegrationManager: PlatformIntegrationManager?
 
     // Cached advertiser data (IDFA, ATT status) — refreshed on ATT change, before each
     // deferred lookup, and whenever the app becomes active. Written from the ATT callback,
