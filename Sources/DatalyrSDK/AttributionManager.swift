@@ -395,7 +395,13 @@ internal class AttributionManager {
         return true
     }
 
-    /// ATT status of the last `att_not_authorized` answer, or nil when the last answer was
+    /// False once the server has answered definitively. Gates the timeout retry, which
+    /// belongs to an attempt already counted and so skips the attempt cap.
+    func isDeferredLookupOpen() async -> Bool {
+        await storage.getBool(StorageKeys.deferredLookupResolved) != true
+    }
+
+        /// ATT status of the last `att_not_authorized` answer, or nil when the last answer was
     /// anything else (or there was none). Gates only the re-run on ATT grant.
     func deferredLookupRefusedATTStatus() async -> UInt? {
         guard let v = await storage.getDouble(StorageKeys.deferredLookupRefusedATTStatus), v >= 0 else { return nil }
@@ -419,6 +425,17 @@ internal class AttributionManager {
         return true
     }
 
+    /// True once the IP echo miss has been sent on this install: the token is asked for at
+    /// most once per install, whatever the answer.
+    func hasAttemptedIPEcho() async -> Bool {
+        await storage.getBool(StorageKeys.ipEchoAttempted) == true
+    }
+
+    /// Recorded after the miss event that carries (or lacks) the token has been sent.
+    func markIPEchoAttempted() async {
+        await storage.setBool(StorageKeys.ipEchoAttempted, value: true)
+    }
+
     /// Count an issued lookup request. Called before the request goes out so an attempt that
     /// never returns (process killed mid-flight) still consumes budget.
     func recordDeferredLookupAttempt() async {
@@ -433,6 +450,11 @@ internal class AttributionManager {
     func refundDeferredLookupAttempt() async {
         let attempts = await storage.getDouble(StorageKeys.deferredLookupAttempts) ?? 0
         await storage.setDouble(StorageKeys.deferredLookupAttempts, value: max(0, attempts - 1))
+    }
+
+    /// The stored install time (first SDK launch on this install), or nil when unknown.
+    func installTime() -> Date? {
+        installDate
     }
 
     /// Minutes since install, or nil when the install time is unknown. Drives the
@@ -640,12 +662,26 @@ internal enum DeferredLookup {
     /// The JSON body for POST /attribution/deferred-lookup. `att_status` is the live ATT
     /// status (0 notDetermined, 1 restricted, 2 denied, 3 authorized) as a plain Int — the
     /// server compares it numerically.
+    ///
+    /// `anonymous_id` is the SDK's own anonymous id, the one every event already
+    /// carries. The server keys its one-click-one-install claim on it (`device:<id>`), so a
+    /// repeat lookup from the same install is recognised as the same device instead of
+    /// being refused as a second install. The server ignores ids over 128 characters, so
+    /// those are not sent.
+    ///
+    /// `install_time` is the install's first SDK launch as ISO 8601 UTC with milliseconds
+    /// (e.g. `2026-12-14T12:00:00.000Z`), sent on the first lookup and on every retry, so a
+    /// lookup that arrives late can be judged against the install moment instead of the
+    /// moment it arrived. Omitted when the install time is unknown. The caller passes it
+    /// only when `sendsInstallTime(ipEchoHost:)` is true (the IP echo opt-in).
     static func requestBody(
         osVersion: String,
         deviceModel: String,
         timezone: String,
         language: String?,
-        attStatus: UInt
+        attStatus: UInt,
+        anonymousId: String? = nil,
+        installTime: Date? = nil
     ) -> [String: Any] {
         var body: [String: Any] = [
             "platform": "ios",
@@ -657,7 +693,163 @@ internal enum DeferredLookup {
         if let language = language, !language.isEmpty {
             body["language"] = language
         }
+        if let anonymousId = anonymousId, !anonymousId.isEmpty, anonymousId.count <= 128 {
+            body["anonymous_id"] = anonymousId
+        }
+        if let installTime = installTime {
+            body["install_time"] = installTimeString(installTime)
+        }
         return body
+    }
+
+    /// `install_time` is sent only on the IP echo opt-in: `DatalyrConfig.ipEchoHost` set to a
+    /// usable host. With the default config the lookup body is unchanged.
+    static func sendsInstallTime(ipEchoHost: String?) -> Bool {
+        ipEchoURL(host: ipEchoHost) != nil
+    }
+
+    /// ISO 8601, UTC, milliseconds, `Z` suffix. A fresh formatter per call: this runs at
+    /// most a few times per install, and ISO8601DateFormatter is not documented as
+    /// thread-safe.
+    static func installTimeString(_ date: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        return formatter.string(from: date)
+    }
+
+    /// Seconds the device waits for the lookup answer (URLRequest.timeoutInterval). The
+    /// server stops its own matching at 8 s, so 10 s leaves about 2 s for the network.
+    static let requestTimeout: TimeInterval = 10
+
+    /// A timed-out lookup is sent once more only in the first hour after install: the
+    /// window in which a click is fresh and the user is still in the app. At launch the
+    /// retry runs in the background after `app_install`, so it never lengthens initialize().
+    /// Safe because the request carries `anonymous_id`, so the server's click claim
+    /// treats the second request as the same device (identity.js takeIpMatchedClick:
+    /// same `device:` holder → ok).
+    static let timeoutRetryMaxInstallAgeMinutes: Double = 60
+
+    static func shouldRetryAfterTimeout(_ error: Error, installAgeMinutes: Double?) -> Bool {
+        guard let urlError = error as? URLError, urlError.code == .timedOut else { return false }
+        guard let age = installAgeMinutes else { return false }
+        return age < timeoutRetryMaxInstallAgeMinutes
+    }
+
+    // MARK: Failure fields
+    //
+    // What the `request_failed` outcome event says about a lookup that got no usable
+    // answer: an error class, plus the URLError code or the HTTP status. Never a URL, a
+    // header, or any identifier.
+
+    /// A transport failure (no HTTP answer): `timeout` for URLError.timedOut, else `network`.
+    static func failureFields(forTransportError error: Error) -> [String: Any] {
+        guard let urlError = error as? URLError else { return ["error_class": "network"] }
+        return [
+            "error_class": urlError.code == .timedOut ? "timeout" : "network",
+            "error_code": urlError.code.rawValue,
+        ]
+    }
+
+    /// An HTTP answer other than 200: `http_4xx`, `http_5xx`, … plus the status.
+    static func failureFields(forHTTPStatus statusCode: Int) -> [String: Any] {
+        ["error_class": "http_\(statusCode / 100)xx", "http_status": statusCode]
+    }
+
+    /// A response that is not HTTP at all.
+    static func failureFieldsForNonHTTPResponse() -> [String: Any] {
+        ["error_class": "network"]
+    }
+
+        /// A 200 whose body is not a JSON object.
+    static func failureFieldsForUnreadableBody() -> [String: Any] {
+        ["error_class": "decode"]
+    }
+
+    // MARK: IP echo (second address, log-only on the server)
+    //
+    // A phone often reaches the lookup over IPv6 while the web click was recorded over
+    // IPv4 (or the other way round). With the echo on, the SDK asks an IPv4-only hostname
+    // for a short-lived token that names the phone's IPv4 address, signed by the server,
+    // and attaches it to the `$attribution_match` miss event it already sends. The server
+    // only ever trusts an address inside a token it signed; the SDK never reads or sends a
+    // raw IP. What the server does with it is decided server side.
+    //
+    // The SDK asks only when ALL hold:
+    //   - `DatalyrConfig.ipEchoHost` is set (default nil = never);
+    //   - the lookup answered a definitive miss that is not `att_not_authorized`, so the
+    //     workspace's matching rule (including its ATT rule) let the server look;
+    //   - that answer carries `install_alt_ip_shadow: true` (the workspace's switch; absent
+    //     or anything else = off);
+    //   - it has not asked before on this install.
+
+    /// Lookup-answer field that turns the echo on for this install (default off).
+    static let ipEchoSwitchField = "install_alt_ip_shadow"
+    /// Event property the token travels in.
+    static let ipV4TokenField = "ip_v4_token"
+    static let ipEchoPath = "/attribution/ip-echo"
+    /// Seconds the device waits for the echo. The miss event waits at most this long, in the
+    /// background; initialize() never waits for it.
+    static let ipEchoTimeout: TimeInterval = 3
+    static let maxIPTokenLength = 512
+
+    /// https://<host>/attribution/ip-echo, or nil when the host is unset, empty, or not a
+    /// bare hostname (a scheme, path, port, user or whitespace is refused).
+    static func ipEchoURL(host: String?) -> URL? {
+        guard let raw = host?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-")
+        guard raw.count <= 253, raw.unicodeScalars.allSatisfy({ allowed.contains($0) }),
+              !raw.hasPrefix("."), !raw.hasPrefix("-"), raw.contains(".") else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = raw
+        components.path = ipEchoPath
+        return components.url
+    }
+
+    /// Whether a parsed lookup answer opens the echo (see the rules above; the
+    /// once-per-install check is separate).
+    static func shouldFetchIPEchoToken(responseBody json: [String: Any], host: String?) -> Bool {
+        guard ipEchoURL(host: host) != nil else { return false }
+        guard (json["found"] as? Bool) == false else { return false }
+        let reason = json["reason"] as? String ?? "no_candidates"
+        guard reason != attNotAuthorizedReason else { return false }
+        return (json[ipEchoSwitchField] as? Bool) == true
+    }
+
+    /// The token from an echo answer: family `v4` and a `v1.` token of at most 512
+    /// characters, else nil.
+    static func ipV4Token(fromEchoBody json: [String: Any]) -> String? {
+        guard (json["family"] as? String) == "v4", let token = json["token"] as? String,
+              !token.isEmpty, token.count <= maxIPTokenLength, token.hasPrefix("v1.") else { return nil }
+        return token
+    }
+
+    /// One GET to the echo, given up after `ipEchoTimeout` seconds whatever the network
+    /// does. nil on any failure (off route = 404, IPv6 caller = 400, rate limit, timeout,
+    /// junk). No API key or identifier is sent.
+    static func fetchIPV4Token(url: URL, session: URLSession = .shared) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            group.addTask { await DeferredLookup.requestIPV4Token(url: url, session: session) }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(DeferredLookup.ipEchoTimeout * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private static func requestIPV4Token(url: URL, session: URLSession) async -> String? {
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = ipEchoTimeout
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        guard let result = try? await session.data(for: request),
+              (result.1 as? HTTPURLResponse)?.statusCode == 200,
+              let json = (try? JSONSerialization.jsonObject(with: result.0)) as? [String: Any] else { return nil }
+        return ipV4Token(fromEchoBody: json)
     }
 
     /// Disposition of a non-200 response. 5xx/408/429 are transient; anything else is

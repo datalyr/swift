@@ -3,13 +3,12 @@ import PackageDescription
 
 let package = Package(
     name: "DatalyrSDK",
-    // The SDK is built and tested for iOS only, like the podspec and CI.
-    // SwiftPM cannot exclude a platform: one left out here gets the SDK's oldest
-    // deployment target, not a resolution error. macOS, tvOS and watchOS were
-    // listed before but never built (DatalyrUtils.swift imports AdSupport and
-    // AppTrackingTransparency without a platform guard).
+    // iOS is the platform the SDK is for. macOS is listed so that packages using the SDK can
+    // be built and tested on a Mac (`swift build`, `swift test`). tvOS and watchOS are not:
+    // the sources use UIKit classes and frameworks that do not exist there.
     platforms: [
-        .iOS(.v13)
+        .iOS(.v13),
+        .macOS(.v10_15)
     ],
     products: [
         .library(

@@ -1,6 +1,6 @@
 import XCTest
 
-/// W9: Package.swift declares only the platforms the SDK is built and tested for.
+/// Package.swift lists only platforms the sources compile for.
 final class PackageManifestTests: XCTestCase {
 
     private func manifest() throws -> String {
@@ -10,11 +10,12 @@ final class PackageManifestTests: XCTestCase {
         return try String(contentsOf: url, encoding: .utf8)
     }
 
-    func testPackageDeclaresIOS13Only() throws {
+    func testPackageListsIOSAndMacOnly() throws {
         let text = try manifest()
         XCTAssertTrue(text.contains(".iOS(.v13)"))
-        for other in [".macOS(", ".tvOS(", ".watchOS(", ".visionOS(", ".macCatalyst("] {
-            XCTAssertFalse(text.contains(other), "Package.swift declares \(other) but CI builds iOS only")
+        XCTAssertTrue(text.contains(".macOS(.v10_15)"), "without it the package does not build on a Mac")
+        for other in [".tvOS(", ".watchOS(", ".visionOS(", ".macCatalyst("] {
+            XCTAssertFalse(text.contains(other), "the sources do not compile for \(other)")
         }
     }
 

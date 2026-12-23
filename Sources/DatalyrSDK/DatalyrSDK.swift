@@ -119,6 +119,8 @@ public class DatalyrSDK {
 
     /// Single-flight guard + ATT-transition tracking for the deferred web→app lookup.
     internal let deferredLookupCoordinator = DeferredLookupCoordinator()
+    /// Set by a first-hour lookup timeout; consumed by startOwedTimeoutRetry(). Under preInitLock.
+    private var owesTimeoutRetry = false
 
     // App lifecycle monitoring
     private var appStateObserver: NSObjectProtocol?
@@ -203,7 +205,10 @@ public class DatalyrSDK {
             maxQueueSize: config.maxQueueSize,
             batchSize: config.batchSize,
             flushInterval: config.flushInterval,
-            maxRetryCount: config.maxRetries
+            // maxRetries can raise the attempts before dead-letter, never lower them
+            // below the floor that rides out a short outage.
+            maxRetryCount: max(config.maxRetries, QueueConfig.minTransientAttempts),
+            retryBaseDelay: config.retryDelay
         )
         self.eventQueue = DatalyrEventQueue(httpClient: httpClient!, config: queueConfig)
         // Surface retry-exhausted / evicted events to the host app's delegate
@@ -326,6 +331,11 @@ public class DatalyrSDK {
         // also records the launch's baseline ATT status, so a later grant is seen as a change.
         refreshATTStatus()
 
+        // From here to the end, events are saved to the queue and not sent inline, so a
+        // reachable but hung or refusing endpoint (captive Wi-Fi, an ingest outage) cannot
+        // hold initialize() for the session timeout. They are sent, in order, right after.
+        eventQueue?.holdImmediateFlush()
+
         // Mark as initialized AND snapshot+clear the pre-init buffers in the SAME critical
         // section track()/identify()/alias() use. Otherwise a concurrent call that
         // read initialized==false could append AFTER the drain and be lost forever. Setting
@@ -382,17 +392,15 @@ public class DatalyrSDK {
             }
         }
 
-        // Attempt deferred web-to-app attribution (IP-based matching). Gated on the lookup
-        // not having SUCCEEDED yet rather than on first launch: the first-launch marker is
-        // written during attribution init, before this call, so it is spent whether or not
-        // the lookup ever reached the server. shouldAttemptDeferredLookup() bounds the retries.
-        await runDeferredLookupIfEligible()
-
-        // Check for app install (after SDK is marked as initialized)
-        await checkAndTrackInstall()
+        // Deferred web-to-app lookup, then app_install, then (background) the one retry of a
+        // first-hour timeout. See runLaunchLookupAndInstall.
+        _ = await runLaunchLookupAndInstall()
 
         // Register for attribution tracking (AdAttributionKit on iOS 17.4+, SKAdNetwork otherwise)
         await UnifiedAttributionTracker.shared.register()
+
+        // Send what start-up saved, in the background.
+        eventQueue?.releaseImmediateFlush()
 
         debugLog("Datalyr SDK initialized successfully", data: [
             "workspaceId": config.workspaceId,
@@ -496,6 +504,11 @@ public class DatalyrSDK {
         #endif
         return payload
     }
+
+    /// The background send of a miss event that waits for the IP echo (nil when none was
+    /// started). Guarded by preInitLock; tests await it. Declared in every build
+    /// configuration: the deferred-lookup path assigns it in Release too.
+    internal var ipEchoMissTask: Task<Void, Never>?
 
     #if DEBUG
     /// Test support: sees every event that reaches the queue.
@@ -723,9 +736,9 @@ public class DatalyrSDK {
     /// DEP-01: one-time warning for config options that are stored but never read.
     ///
     /// Fires only when the caller set a NON-default value — an app that never
-    /// touched these stays silent. Emitted via `errorLog` (unconditional) rather
-    /// than `debugLog`, because the whole point is that the developer has a wrong
-    /// belief about what the SDK is doing.
+    /// touched these stays silent. Emitted via `misuseLog` (prints even with debug
+    /// off) rather than `debugLog`, because the whole point is that the developer
+    /// has a wrong belief about what the SDK is doing.
     private static var didWarnAboutIgnoredOptions = false
     private static func warnAboutIgnoredOptions(_ config: DatalyrConfig) {
         guard !didWarnAboutIgnoredOptions else { return }
@@ -747,7 +760,7 @@ public class DatalyrSDK {
 
         guard !ignored.isEmpty else { return }
         didWarnAboutIgnoredOptions = true
-        errorLog("Ignored configuration option(s) — these are accepted but never read: " + ignored.joined(separator: "; "))
+        misuseLog("Ignored configuration option(s) — these are accepted but never read: " + ignored.joined(separator: "; "))
     }
 
     /// Fetch web attribution data for user and merge into mobile session
@@ -983,7 +996,7 @@ public class DatalyrSDK {
     /// Every exit path either marks the lookup resolved (the server answered) or leaves it
     /// eligible for a later launch (nothing reached the server / nothing usable came back).
     /// Call through runDeferredLookupIfEligible(), which keeps it single-flight.
-    private func fetchDeferredWebAttribution() async {
+    private func fetchDeferredWebAttribution(isTimeoutRetry timeoutRetried: Bool = false) async {
         // A reset (logout / account switch) during the request makes the answer belong to
         // the identity before it: checked again right before the merge.
         let generation = identityGeneration
@@ -1004,7 +1017,7 @@ public class DatalyrSDK {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "X-Datalyr-API-Key")
-        request.timeoutInterval = 10
+        request.timeoutInterval = DeferredLookup.requestTimeout
 
         // Device context — the exact values the click-side fp_* capture approximates
         // from the redirect request's headers. This is what opens the server's tier-2
@@ -1021,19 +1034,37 @@ public class DatalyrSDK {
             deviceModel: deviceInfo.model,
             timezone: deviceInfo.timezone,
             language: Locale.preferredLanguages.first,
-            attStatus: attStatus
+            attStatus: attStatus,
+            anonymousId: anonymousId,
+            // install_time rides on the same opt-in as the IP echo (ipEchoHost set), so a
+            // default config sends exactly the lookup body it sent before.
+            installTime: DeferredLookup.sendsInstallTime(ipEchoHost: config?.ipEchoHost)
+                ? attributionManager?.installTime() : nil
         )
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         // Spend the attempt before the request goes out: a request that never returns
         // (app killed mid-flight, hung connection) must still count against the bound.
-        await attributionManager?.recordDeferredLookupAttempt()
+        // The one timeout retry belongs to the same attempt and spends nothing.
+        if !timeoutRetried {
+            await attributionManager?.recordDeferredLookupAttempt()
+        }
+
+        // every lookup that gets no usable answer is reported with how long it took.
+        let startedAt = Date()
+        let elapsedMs = { Int((Date().timeIntervalSince(startedAt) * 1000).rounded()) }
 
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
 
             guard let httpResponse = response as? HTTPURLResponse else {
                 errorLog("Deferred attribution lookup got a non-HTTP response — retrying on a later launch")
+                await trackAttributionMatchOutcome(
+                    matched: false, reason: "request_failed", windowMinutes: nil,
+                    extra: DeferredLookup.failureFieldsForNonHTTPResponse()
+                        .merging(["elapsed_ms": elapsedMs()]) { a, _ in a }
+                        .merging(timeoutRetried ? ["timeout_retry": true] : [:]) { a, _ in a }
+                )
                 return
             }
 
@@ -1047,6 +1078,12 @@ public class DatalyrSDK {
                 }
                 errorLog("Deferred attribution lookup failed with status \(httpResponse.statusCode)"
                     + (retryable ? " — retrying on a later launch" : " — not retryable"))
+                await trackAttributionMatchOutcome(
+                    matched: false, reason: "request_failed", windowMinutes: nil,
+                    extra: DeferredLookup.failureFields(forHTTPStatus: httpResponse.statusCode)
+                        .merging(["elapsed_ms": elapsedMs()]) { a, _ in a }
+                        .merging(timeoutRetried ? ["timeout_retry": true] : [:]) { a, _ in a }
+                )
                 return
             }
 
@@ -1055,6 +1092,12 @@ public class DatalyrSDK {
             // the install's one shot at the bridge.
             guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 errorLog("Deferred attribution lookup returned an unparseable body — retrying on a later launch")
+                await trackAttributionMatchOutcome(
+                    matched: false, reason: "request_failed", windowMinutes: nil,
+                    extra: DeferredLookup.failureFieldsForUnreadableBody()
+                        .merging(["elapsed_ms": elapsedMs()]) { a, _ in a }
+                        .merging(timeoutRetried ? ["timeout_retry": true] : [:]) { a, _ in a }
+                )
                 return
             }
 
@@ -1111,11 +1154,37 @@ public class DatalyrSDK {
                 // no_candidates / no_web_traffic / request_failed / not_enabled: four very
                 // different problems that all looked identical from here.
                 debugLog("No deferred web attribution found for this IP")
+                let missReason = json["reason"] as? String ?? "no_candidates"
+                let missExtra: EventData = timeoutRetried ? ["timeout_retry": true] : [:]
+                // IP echo (off unless configured AND the answer turns it on; see
+                // DeferredLookup.shouldFetchIPEchoToken): the miss event is sent from the
+                // background once the echo answered or timed out (3 s), with the token when
+                // one came back. initialize() does not wait for it.
+                if DeferredLookup.shouldFetchIPEchoToken(responseBody: json, host: config?.ipEchoHost),
+                   let echoURL = DeferredLookup.ipEchoURL(host: config?.ipEchoHost),
+                   await attributionManager?.hasAttemptedIPEcho() == false {
+                    // Same read as the plain miss path below: passed through as-is.
+                    let windowMinutes = json["window_minutes"]
+                    let manager = attributionManager
+                    let task = Task { [weak self] in
+                        let token = await DeferredLookup.fetchIPV4Token(url: echoURL)
+                        var extra = missExtra
+                        if let token = token { extra[DeferredLookup.ipV4TokenField] = token }
+                        await self?.trackAttributionMatchOutcome(
+                            matched: false, reason: missReason, windowMinutes: windowMinutes, extra: extra
+                        )
+                        // Spent only once the miss event is out: a process killed mid-echo
+                        // asks again on the next launch instead of losing the miss.
+                        await manager?.markIPEchoAttempted()
+                    }
+                    preInitLock.withLock { ipEchoMissTask = task }
+                    return
+                }
                 await trackAttributionMatchOutcome(
                     matched: false,
-                    reason: json["reason"] as? String ?? "no_candidates",
+                    reason: missReason,
                     windowMinutes: json["window_minutes"],
-                    extra: [:]
+                    extra: missExtra
                 )
                 return
             }
@@ -1213,6 +1282,7 @@ public class DatalyrSDK {
             if let v = attribution["match_candidates"] { matchStats["match_candidates"] = v }
             if let v = attribution["match_score"] { matchStats["match_score"] = v }
             if let v = attribution["match_confidence"] { matchStats["match_confidence"] = v }
+            if timeoutRetried { matchStats["timeout_retry"] = true }
             await trackAttributionMatchOutcome(
                 matched: true,
                 reason: "matched",
@@ -1232,8 +1302,20 @@ public class DatalyrSDK {
             // Still reported: a workspace whose misses are overwhelmingly `request_failed`
             // has a connectivity/timeout problem, not an attribution problem, and those
             // two need completely different fixes. The lookup stays eligible regardless.
+            // which kind of failure (timeout vs other network) and how long it took.
+            var failure = DeferredLookup.failureFields(forTransportError: error)
+            failure["elapsed_ms"] = elapsedMs()
+            if timeoutRetried { failure["timeout_retry"] = true }
+            // A slow answer used to be a failure that waited for the next launch. In the first
+            // hour it is asked once more — but AFTER app_install, in the background, so the
+            // retry never lengthens initialize() (see runLaunchLookupAndInstall).
+            if !timeoutRetried, DeferredLookup.shouldRetryAfterTimeout(
+                error, installAgeMinutes: attributionManager?.installAgeMinutes()
+            ) {
+                preInitLock.withLock { owesTimeoutRetry = true }
+            }
             await trackAttributionMatchOutcome(
-                matched: false, reason: "request_failed", windowMinutes: nil, extra: [:]
+                matched: false, reason: "request_failed", windowMinutes: nil, extra: failure
             )
         }
     }
@@ -1506,6 +1588,28 @@ public class DatalyrSDK {
         return anonymousId
     }
 
+    /// A UUID the app can pass as `appAccountToken` to a StoreKit 2 purchase
+    /// (`product.purchase(options: [.appAccountToken(token)])`), so a later App Store
+    /// server notification for that purchase can be tied back to this install.
+    ///
+    /// It is the UUID inside this install's anonymous id (`anon_<UUID>`), so it maps back
+    /// to the id every event already carries without any lookup table. It changes when
+    /// `reset()` rotates the anonymous id. nil before `initialize()`, or when the stored
+    /// anonymous id is not in the `anon_<UUID>` form.
+    ///
+    /// The SDK does not call StoreKit and does not change any purchase: using this is up to
+    /// the app.
+    public func appAccountToken() -> UUID? {
+        return DatalyrSDK.appAccountToken(fromAnonymousId: anonymousId)
+    }
+
+    /// The UUID in an `anon_<UUID>` anonymous id, else nil.
+    internal static func appAccountToken(fromAnonymousId id: String) -> UUID? {
+        let prefix = "anon_"
+        guard id.hasPrefix(prefix) else { return nil }
+        return UUID(uuidString: String(id.dropFirst(prefix.count)))
+    }
+
     /// Set attribution data manually
     /// - Parameter data: Attribution data to set
     public func setAttributionData(_ data: AttributionData) async {
@@ -1513,7 +1617,9 @@ public class DatalyrSDK {
     }
 
     /// Get deferred deep link attribution data
-    /// - Returns: nil — deferred deep linking is now handled via prelanders
+    /// - Returns: Always nil. Deferred web-to-app attribution is matched on the server
+    ///   and applied to events automatically; read it with `getAttributionData()`.
+    @available(*, deprecated, message: "Always returns nil. Web-to-app attribution is applied automatically; use getAttributionData().")
     public func getDeferredAttributionData() -> DeferredDeepLinkResult? {
         return nil
     }
@@ -1607,6 +1713,41 @@ public class DatalyrSDK {
     /// window, not resolved, attempts left).
     /// Single-flight: a call while a lookup is in flight queues a re-run instead of
     /// starting a second request.
+    /// The launch sequence: the deferred lookup (awaited, as before: a match is merged into
+    /// `app_install`), then `app_install`, then — not awaited — the one retry of a lookup
+    /// that timed out in the first hour after install. initialize() therefore waits at worst
+    /// one lookup timeout, exactly as in 2.2.0; a match found by the retry is merged and
+    /// sent as `$web_attribution_matched` afterwards, like a match on a later launch.
+    /// Returns the retry task (tests await it), or nil when no retry is owed.
+    @discardableResult
+    internal func runLaunchLookupAndInstall() async -> Task<Void, Never>? {
+        // Gated on the lookup not having SUCCEEDED yet rather than on first launch: the
+        // first-launch marker is written during attribution init, before this call, so it is
+        // spent whether or not the lookup ever reached the server.
+        // shouldAttemptDeferredLookup() bounds the retries.
+        await runDeferredLookupIfEligible()
+        // Check for app install (after SDK is marked as initialized)
+        await checkAndTrackInstall()
+        return startOwedTimeoutRetry()
+    }
+
+    /// Starts the background retry owed by a first-hour timeout, if any.
+    internal func startOwedTimeoutRetry() -> Task<Void, Never>? {
+        let owed: Bool = preInitLock.withLock {
+            let o = owesTimeoutRetry
+            owesTimeoutRetry = false
+            return o
+        }
+        guard owed, let manager = attributionManager else { return nil }
+        return Task { [weak self] in
+            guard let self = self else { return }
+            await self.deferredLookupCoordinator.run(
+                isEligible: { await manager.isDeferredLookupOpen() },
+                lookup: { [weak self] in await self?.fetchDeferredWebAttribution(isTimeoutRetry: true) }
+            )
+        }
+    }
+
     internal func runDeferredLookupIfEligible() async {
         guard initializedLocked, config?.enableAttribution == true, let manager = attributionManager else { return }
         await deferredLookupCoordinator.run(
@@ -1628,6 +1769,8 @@ public class DatalyrSDK {
             },
             lookup: { [weak self] in await self?.fetchDeferredWebAttribution() }
         )
+        // Already off the launch path: a timeout here is retried straight away.
+        await startOwedTimeoutRetry()?.value
     }
 
     /// Foreground hook: re-read ATT (apps often call ATTrackingManager themselves) so events
@@ -2037,26 +2180,15 @@ public class DatalyrSDK {
         config: DatalyrConfig, 
         template: String = "ecommerce"
     ) async throws {
-        // Create config with SKAdNetwork template
-        let skadConfig = DatalyrConfig(
-            apiKey: config.apiKey,
-            workspaceId: config.workspaceId,
-            debug: config.debug,
-            endpoint: config.endpoint,
-            maxRetries: config.maxRetries,
-            retryDelay: config.retryDelay,
-            timeout: config.timeout,
-            batchSize: config.batchSize,
-            flushInterval: config.flushInterval,
-            maxQueueSize: config.maxQueueSize,
-            respectDoNotTrack: config.respectDoNotTrack,
-            enableAutoEvents: config.enableAutoEvents,
-            enableAttribution: config.enableAttribution,
-            autoEventConfig: config.autoEventConfig,
-            skadTemplate: template
-        )
-        
-        try await shared.initialize(config: skadConfig)
+        try await shared.initialize(config: skadConfig(from: config, template: template))
+    }
+
+    /// The caller's config with only `skadTemplate` set. A copy, so every other field
+    /// (existingUserHint, useServerTracking, and any added later) survives.
+    internal static func skadConfig(from config: DatalyrConfig, template: String) -> DatalyrConfig {
+        var skadConfig = config
+        skadConfig.skadTemplate = template
+        return skadConfig
     }
     
     /// Track event with automatic SKAdNetwork conversion value encoding
@@ -2072,11 +2204,11 @@ public class DatalyrSDK {
 
         // NEW: Automatic SKAdNetwork encoding with SKAN 4.0 support
         guard let encoder = conversionEncoder else {
-            // Unconditional (errorLog, not debug-gated) and once per process: a SKAN-bearing
-            // call with no template silently disables every conversion value otherwise.
+            // Debug only, once per process: trackPurchase / trackSubscription land here
+            // in every app without SKAdNetwork, where no template is the normal setup.
             if !warnedMissingSkadTemplate {
                 warnedMissingSkadTemplate = true
-                errorLog("skadTemplate not set — SKAdNetwork conversion values are disabled. Set DatalyrConfig.skadTemplate ('ecommerce' | 'gaming' | 'subscription')")
+                debugLog("skadTemplate not set — SKAdNetwork conversion values are disabled. Set DatalyrConfig.skadTemplate ('ecommerce' | 'gaming' | 'subscription')")
             }
             return
         }
@@ -2407,15 +2539,16 @@ public class DatalyrSDK {
 
         // Device info
         #if canImport(UIKit)
-        let device = UIDevice.current
-        enrichedEventData["os_version"] = device.systemVersion
+        // Read through a synchronous helper: a direct UIKit read here (an async function)
+        // would wait for the main thread. See readUIKitDeviceValues().
+        let uikit = readUIKitDeviceValues()
+        enrichedEventData["os_version"] = uikit.osVersion
         enrichedEventData["device_model"] = getDeviceModelName()
-        enrichedEventData["idfv"] = device.identifierForVendor?.uuidString
+        enrichedEventData["idfv"] = uikit.idfv
 
-        let screen = UIScreen.main
-        enrichedEventData["screen_width"] = Int(screen.bounds.width)
-        enrichedEventData["screen_height"] = Int(screen.bounds.height)
-        enrichedEventData["screen_density"] = screen.scale
+        enrichedEventData["screen_width"] = uikit.screenWidth
+        enrichedEventData["screen_height"] = uikit.screenHeight
+        enrichedEventData["screen_density"] = uikit.screenScale
         #else
         enrichedEventData["os_version"] = ProcessInfo.processInfo.operatingSystemVersionString
         #endif

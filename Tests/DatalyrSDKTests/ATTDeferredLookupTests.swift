@@ -13,9 +13,32 @@ final class ATTDeferredLookupTests: XCTestCase {
 
     static func clearLookupStorage() async {
         for key in [StorageKeys.deferredLookupResolved, StorageKeys.deferredLookupAttempts,
-                    StorageKeys.deferredLookupRefusedATTStatus, StorageKeys.deferredLookupATTMissReportedStatus] {
+                    StorageKeys.deferredLookupRefusedATTStatus, StorageKeys.deferredLookupATTMissReportedStatus,
+                    StorageKeys.ipEchoAttempted] {
             await DatalyrStorage.shared.removeValue(key)
         }
+    }
+
+    // MARK: - install_time in the request body
+
+    func testRequestBodyCarriesInstallTimeAsISO8601UTC() throws {
+        let installed = Date(timeIntervalSince1970: 1_765_713_600.125) // 2025-12-14T12:00:00.125Z
+        let body = DeferredLookup.requestBody(
+            osVersion: "18.1", deviceModel: "iPhone16,1", timezone: "America/Chicago",
+            language: "en-US", attStatus: 3, installTime: installed
+        )
+        XCTAssertEqual(body["install_time"] as? String, "2025-12-14T12:00:00.125Z")
+        let without = DeferredLookup.requestBody(
+            osVersion: "18.1", deviceModel: "iPhone16,1", timezone: "America/Chicago",
+            language: "en-US", attStatus: 3
+        )
+        XCTAssertNil(without["install_time"], "unknown install time: not sent")
+    }
+
+    func testInstallTimeOnlyOnTheIPEchoOptIn() {
+        XCTAssertFalse(DeferredLookup.sendsInstallTime(ipEchoHost: nil))
+        XCTAssertFalse(DeferredLookup.sendsInstallTime(ipEchoHost: "  "))
+        XCTAssertTrue(DeferredLookup.sendsInstallTime(ipEchoHost: "echo4.example.com"))
     }
 
     // MARK: - att_status in the request body

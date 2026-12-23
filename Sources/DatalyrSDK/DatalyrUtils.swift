@@ -7,6 +7,11 @@ import AppTrackingTransparency
 
 // MARK: - Logging Utilities
 
+/// Where SDK log lines go. Tests replace it to capture output.
+internal enum DatalyrLogOutput {
+    static var write: (String) -> Void = { print($0) }
+}
+
 /// Debug logging function
 internal func debugLog(_ message: String, data: Any? = nil) {
     if DatalyrSDK.shared.config?.debug == true {
@@ -17,12 +22,16 @@ internal func debugLog(_ message: String, data: Any? = nil) {
             logMessage += " - \(data)"
         }
         
-        print(logMessage)
+        DatalyrLogOutput.write(logMessage)
     }
 }
 
-/// Error logging function
+/// Error logging function. Prints only when `debug` is on: these are runtime
+/// failures the SDK already handles (retries, drops, fallbacks), and a release
+/// app's console should stay quiet. One-off configuration mistakes found at
+/// initialize use `misuseLog` instead.
 internal func errorLog(_ message: String, error: Error? = nil) {
+    guard DatalyrSDK.shared.config?.debug == true else { return }
     let timestamp = DateFormatter.logFormatter.string(from: Date())
     var logMessage = "[\(timestamp)] [Datalyr ERROR] \(message)"
     
@@ -30,7 +39,14 @@ internal func errorLog(_ message: String, error: Error? = nil) {
         logMessage += " - \(error.localizedDescription)"
     }
     
-    print(logMessage)
+    DatalyrLogOutput.write(logMessage)
+}
+
+/// Misuse logging: always prints, debug or not. Only for one-off configuration
+/// mistakes the developer must see (reported once, at initialize).
+internal func misuseLog(_ message: String) {
+    let timestamp = DateFormatter.logFormatter.string(from: Date())
+    DatalyrLogOutput.write("[\(timestamp)] [Datalyr ERROR] \(message)")
 }
 
 // MARK: - Validation Utilities
@@ -187,6 +203,37 @@ internal func getDeviceInfo() -> DeviceInfo {
         isEmulator: isSimulator
     )
 }
+
+#if canImport(UIKit)
+/// UIDevice / UIScreen values for an event, read on the calling thread.
+internal struct UIKitDeviceValues {
+    let osVersion: String
+    let idfv: String?
+    let screenWidth: Int
+    let screenHeight: Int
+    let screenScale: CGFloat
+}
+
+/// Reads UIDevice / UIScreen without waiting for the main thread. Keep this (and every
+/// UIKit read) in a synchronous, non-async function: UIKit marks these properties
+/// @MainActor, and inside an `async` function the compiler hops to the main actor to read
+/// them (Swift 5 mode only warns). That made every event wait for the main thread, so an
+/// app that blocked main waiting on track()/identify()/bindProviderIdentity()/
+/// updateTrackingAuthorization() deadlocked. getDeviceInfo() reads the same properties the
+/// same way. Do not "fix" a Swift 6 isolation error here with @MainActor or MainActor.run:
+/// that brings the wait back (IdentityProvisionalTests.testIdentityCallsDoNotWaitForMainThread).
+internal func readUIKitDeviceValues() -> UIKitDeviceValues {
+    let device = UIDevice.current
+    let screen = UIScreen.main
+    return UIKitDeviceValues(
+        osVersion: device.systemVersion,
+        idfv: device.identifierForVendor?.uuidString,
+        screenWidth: Int(screen.bounds.width),
+        screenHeight: Int(screen.bounds.height),
+        screenScale: screen.scale
+    )
+}
+#endif
 
 /// Cached device model name — computed once since it never changes at runtime
 private var cachedDeviceModelName: String?
@@ -467,6 +514,8 @@ internal enum StorageKeys {
     /// ATT status for which `$attribution_match` / `att_not_authorized` was last reported,
     /// so that miss is reported once per install per status.
     static let deferredLookupATTMissReportedStatus = "datalyr_deferred_lookup_att_miss_reported_status"
+    /// Set once the IP echo token was asked for on this install (at most once per install).
+    static let ipEchoAttempted = "datalyr_ip_echo_attempted"
     static let installTracked = "datalyr_install_tracked"
     /// The first-launch install classification (InstallClassification JSON), decided once.
     static let installClass = "datalyr_install_class"

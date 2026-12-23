@@ -5,7 +5,48 @@ All notable changes to this project will be documented in this file.
 ## Unreleased
 
 ### Changed
-- `Package.swift` now declares iOS 13 only. It used to also list macOS 10.15, tvOS 13 and watchOS 6, which were never built or tested: CI and the CocoaPods spec are iOS-only, and the SDK imports AdSupport and AppTrackingTransparency without a platform guard. This does not break package resolution. SwiftPM cannot exclude a platform, so a target for another platform still resolves, with the SDK's oldest deployment target. Whether it compiles there is unchanged. iOS apps are not affected.
+- `Package.swift` no longer lists tvOS and watchOS. The SDK never compiled there. iOS 13 and macOS 10.15 (for building and testing packages on a Mac) stay. iOS apps are not affected.
+## [2.4.0] - 2026-12-16
+
+Minor version. Every new option is off by default: with no config change the SDK behaves as 2.3.0.
+
+### Added
+- `DatalyrConfig.ipEchoHost` (default nil = off). When set, and the install lookup answers a miss that carries `install_alt_ip_shadow: true`, the SDK asks that IPv4-only host once per install (`GET /attribution/ip-echo`, 3 s limit, no API key or identifier) for a server-signed token naming the phone's IPv4 address, and attaches it as `ip_v4_token` to the `$attribution_match` miss event. That miss event is then sent from the background once the echo answers or times out; `initialize()` does not wait for it. No raw IP is read or sent by the SDK. Never asked after an `att_not_authorized` answer or on a match. Server support pending.
+- When `DatalyrConfig.ipEchoHost` is set (the same opt-in as the IP echo; default nil = not sent, and the lookup body is unchanged), the install lookup (`POST /attribution/deferred-lookup`) also sends `install_time`: the install's first SDK launch as ISO 8601 UTC with milliseconds, on the first lookup and on every retry (later launches, the first-hour timeout retry, the re-run after an ATT grant). The server can then judge a late retry against the install moment. Omitted when the install time is unknown. Server support pending; servers that do not read it ignore it.
+- `appAccountToken()` (and `datalyrAppAccountToken()`): a UUID the app can pass as StoreKit 2's `appAccountToken` purchase option. It is the UUID inside the install's anonymous id (`anon_<UUID>`), so it maps back to the id events already carry; it changes on `reset()`, and is nil before `initialize()`. The SDK does not call StoreKit or change any purchase.
+
+## [2.3.0] - 2026-11-25
+
+Minor version: event retries (#9), the install-lookup change (#8), the SKAdNetwork fixes and the main-thread fix, released together.
+
+### Fixed
+- `initialize()` no longer waits on the event endpoint. When the phone had a network but the endpoint refused or hung the connection (captive Wi-Fi, an ingest outage), `initialize()` waited for the first event send, up to 30 s (the session's 2 × 15 s timeout), before it returned. With no network at all it already returned at once. **Behaviour change:** the events `initialize()` makes (events tracked before it, `session_start`, `$attribution_match`, `app_install`, replayed `identify`/`alias`) are saved to the queue before it returns and sent in the background right after, in the same order, instead of before it returns. `datalyrDidInitialize` therefore fires before they are delivered. Delivery is unchanged: each event is saved before `initialize()` returns, keeps its event id, and is retried like any other event (after 10 failed attempts it moves to the dead-letter store, which is replayed on at most 3 later launches and keeps events for at most 7 days). Events the app tracks while `initialize()` is still running are saved at once and sent when it ends. `initialize()` still waits for the install lookup (at most 10 s) on every launch where the lookup is still owed: the first launch, and up to 3 launches within 7 days of install if earlier attempts failed. On those launches the app's own events can wait up to about 10 s before they are sent. `app_install` can then carry the lookup's match. `track()` and `flush()` outside start-up are unchanged.
+- `initializeWithSKAdNetwork(config:template:)` and `configureWithSKAdNetwork(...)` now keep every field of the caller's config and set only `skadTemplate`. They used to rebuild the config and drop `existingUserHint` and `useServerTracking`, so an existing user on this path was sent as `app_install` instead of `$sdk_first_launch_existing`. **Check your config:** on this SKAdNetwork start-up path `useServerTracking: false` is now honoured, so events go to your own `endpoint` in the older payload shape, as `initialize()` already does. If you set `useServerTracking: false` but still point at DATALYR's endpoint, remove it.
+- `AdAttributionKitBridge.updatePostbackConversionValue`, `updateConversionValue(_:)` and `registerForAttribution()` now use the same stored high-water as the SDK's own conversion-value updates. A value not higher than the last one is skipped without an error, so a conversion value never goes down. A value outside 0-63 passed to `updateConversionValue(_:)` is ignored. A `lockWindow: true` call with a value that is not higher sends the lock at the stored value. A lock sent through the bridge goes to Apple as asked but does not stop later values (SKAN 4 windows 2 and 3). Registration sends its 0/low value once per install and never after a higher value, including the registration `initialize()` runs. Signatures and errors are unchanged.
+- SDK error messages print only when `debug` is on, including the Apple Search Ads fetch error and the "skadTemplate not set" message that `trackPurchase` / `trackSubscription` printed in every app without SKAdNetwork. The one-off warning about ignored configuration options still prints at `initialize()`.
+- Building an event no longer waits for the main thread on iOS. `track()`, and with it `identify()`, `bindProviderIdentity()` and `updateTrackingAuthorization(status:)`, read `UIDevice` / `UIScreen` inside an `async` function, where Swift hops to the main actor for those properties. Each event therefore waited for the main thread. An app that blocked the main thread waiting on one of these calls deadlocked, and events built while main was busy were delayed. The values are now read synchronously on the calling thread, as `getDeviceInfo()` already did. The event properties are unchanged. The session start in auto events had the same wait for `os_version` and is fixed the same way.
+
+### Changed
+- The two `configure(apiKey:...)` overloads are one function with default arguments. Every earlier call form still compiles and builds the same config.
+- The deferred web-to-app lookup (`POST /attribution/deferred-lookup`) sends the SDK's `anonymous_id` (the id every event already carries), so the server can tell a repeat lookup from this install apart from another install on the same network.
+- A lookup that gets no usable answer is reported as `$attribution_match` with `reason: request_failed` plus `error_class` (`timeout`, `network`, `http_4xx`, `http_5xx`, `decode`), `error_code` or `http_status`, and `elapsed_ms`. HTTP errors, unreadable answers and non-HTTP responses, which sent no event before, now send this one.
+- A lookup that times out in the first hour after install is sent once more (same counted attempt) in the background after `app_install`. `initialize()` still waits for at most one lookup (10 s), as in 2.2.0. The retry's outcome carries `timeout_retry: true`, and a match it finds is sent as `$web_attribution_matched` after `app_install`.
+- Events are kept on a 5xx, 503, 429, 408, timeout or network error (offline, DNS, TLS, cancelled) and retried with the same event id. A send is one request; the queue waits for `Retry-After` (as a minimum, plus 0–25% jitter, capped at 300 s) or a backoff that doubles from `retryDelay` to 300 s. The first request that does not deliver pauses the batch, so an outage is probed with one request at a time.
+- An event moves to the dead-letter store only after 10 failed attempts (about 8–10 minutes; `maxRetries` can raise this, not lower it). 429 and 408 spend no attempt. Before, an event was dead-lettered after about 30 s of 5xx.
+- Any 2xx counts as delivered (before: only 200 and 201; a 202 or 204 was sent again).
+- 401, 403 and 404 are kept and retried for 10 minutes, then dropped and counted. DATALYR's ingest never answers 404, so a 404 means a misroute in front of it and is no longer reported as an authentication failure.
+- Any other 4xx (400, 405, 413, 415, 422, …) is dropped at once and counted; before, it was re-sent about 12 times over several launches.
+- When the dead-letter store (100) is full, the oldest event that is not a purchase, subscription, checkout, install or value-bearing event is dropped, and counted. Replayed dead letters are saved in the queue before they are removed from the store, so a kill during launch loses nothing.
+- `datalyrDidFailToSendEvent` now also fires for final refusals and for 401/403/404 after 10 minutes.
+
+### Deprecated
+- `getDeferredAttributionData()` and `getLastError()`: both always return nil. They keep working.
+
+### Added
+- `QueueStats.droppedEvents` and `QueueStats.droppedEventsByReason` (`rejected`, `refused`, `dead_letter_full`, `dead_letter_expired`), kept across launches. `QueuedEvent.authRefusedSince`.
+
+### Release note
+- Do not re-track an event from `datalyrDidFailToSendEvent`. An app that does so would now loop on a final refusal (400, 413, …): each re-tracked copy is refused again and reported again.
 
 ## [2.2.0] - 2026-10-30
 
@@ -152,6 +193,19 @@ All notable changes to this project will be documented in this file.
   `match_window_minutes`. It is deliberately separate from `$web_attribution_matched`,
   which stays the bridge event downstream readers consume and still fires only on a real
   match.
+
+## [2.1.13] - 2026-08-04 (entry added later)
+
+### Fixed
+- The deferred web→app attribution lookup is retried on later launches until the server gives a definitive answer. It used to run once at first launch, so a first launch with no network lost it for good. Retries stop at the server's 60-minute match window or after a fixed number of attempts. A 200 answer (match or no match) or a 4xx resolves it; transport errors and 5xx stay eligible. The state is not cleared by `reset()`.
+
+## [2.1.12] - 2026-08-01 (entry added later)
+
+### Added
+- `bindProviderIdentity(namespace:providerUserId:)`: sends `$provider_identity_bound` with the provider's user id in `external_ids`, so RevenueCat / Superwall webhooks can be matched to the person without forwarding `datalyr_id`.
+
+### Fixed
+- The RevenueCat attribute key is `datalyr_id` (was `$datalyrId`). RevenueCat drops unknown `$` keys, so the id never reached the webhook.
 
 ## [2.1.11] - 2026-07-25
 
