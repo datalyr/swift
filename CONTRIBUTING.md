@@ -27,3 +27,14 @@ CI runs these checks on every pull request. You need macOS and Xcode.
 - Add or update tests for the change.
 - Add an entry to CHANGELOG.md if users can see the change.
 - Do not include secrets, API keys or personal data.
+
+## Release
+
+For maintainers. Swift Package Manager and CocoaPods install the SDK from its Git tag, so the tag is the release. A published tag is never moved: a mistake is fixed with a new version.
+
+1. In one pull request, set the version in `DatalyrVersion.swift` and `DatalyrSDK.podspec`, and give the changelog text the heading `## [2.5.0] - 2026-12-31`.
+2. Merge it and wait until all checks on `main` have passed.
+3. Run the workflow **Release** on `main` with the version, and approve it. It makes the tag and the GitHub release.
+4. In a second pull request, set the version in the README's install steps.
+
+The workflow is off until the repository variable `SDK_RELEASE` is `on`. Before that, make an environment named `release` with a required reviewer.
