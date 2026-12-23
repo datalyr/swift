@@ -11,16 +11,16 @@ No public function was removed or changed.
 - Crashes when attribution, screen or journey data was used from several threads at once.
 - Waiting events are no longer lost when many are added at once, when an event is tracked while the SDK starts, or when one stored event cannot be read.
 - `track()` returns once the event is saved and no longer waits for the network. `flush()` waits until sending is done or has to pause; it sends up to 100 events a minute.
-- Changing the phone's clock no longer holds events back or drops them early.
+- Setting the phone's clock back no longer holds waiting events back.
 - Background time is given back when iOS ends it.
 - An event that is being sent is no longer removed from a full queue.
 - Apple Search Ads: `asa_country_or_region` and `asa_ad_id` are now sent, and `asa_region` is filled.
-- SKAdNetwork: a negative or infinite revenue, or one that is not a number, gives the lowest conversion value instead of the highest.
+- SKAdNetwork: a negative or infinite revenue, or one that is not a number, now counts as the lowest amount instead of the highest.
 
 ### Changed
 - Event data can be up to 200,000 bytes. Events over 32 KB were dropped before. The queue is now also limited by its total size, 32 KB for each place.
 - A property has the same type whether its event was sent at once or first had to wait: dates are ISO 8601 text, `Decimal`, `CGFloat` and all whole numbers are numbers, and true and false from Objective-C are `true` and `false`. Check reports and filters that rely on the old text form of a date, or on `1` and `0`.
-- Waiting events are stored in one file each. With 1,000 events waiting, adding one is about 100 times faster. Events stored by an older version are moved over at the first start. If you go back to an older version, it does not see events that are still waiting.
+- Waiting events are stored in one file each. With 1,000 events waiting, adding one is about 100 times faster. Events stored by an older version are moved over at the first start. They are no longer part of a phone's backup, so a restored phone does not send them again. If you go back to an older version, it does not see events that are still waiting.
 - The privacy manifest also declares the name, which `identify()` sends when you pass one. If you do, check your App Store privacy answers.
 - `Package.swift` no longer lists tvOS and watchOS. The SDK never compiled there. iOS 13 and macOS 10.15 (for building and testing packages on a Mac) stay.
 
