@@ -508,6 +508,11 @@ public class DatalyrSDK {
         return payload
     }
 
+    /// The background send of a miss event that waits for the IP echo (nil when none was
+    /// started). Guarded by preInitLock; tests await it. Declared in every build
+    /// configuration: the deferred-lookup path assigns it in Release too.
+    internal var ipEchoMissTask: Task<Void, Never>?
+
     #if DEBUG
     /// Test support: sees every event that reaches the queue.
     internal var trackObserverForTesting: ((String, EventData?) -> Void)?
@@ -1033,7 +1038,11 @@ public class DatalyrSDK {
             timezone: deviceInfo.timezone,
             language: Locale.preferredLanguages.first,
             attStatus: attStatus,
-            anonymousId: anonymousId
+            anonymousId: anonymousId,
+            // install_time rides on the same opt-in as the IP echo (ipEchoHost set), so a
+            // default config sends exactly the lookup body it sent before.
+            installTime: DeferredLookup.sendsInstallTime(ipEchoHost: config?.ipEchoHost)
+                ? attributionManager?.installTime() : nil
         )
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
@@ -1148,11 +1157,37 @@ public class DatalyrSDK {
                 // no_candidates / no_web_traffic / request_failed / not_enabled: four very
                 // different problems that all looked identical from here.
                 debugLog("No deferred web attribution found for this IP")
+                let missReason = json["reason"] as? String ?? "no_candidates"
+                let missExtra: EventData = timeoutRetried ? ["timeout_retry": true] : [:]
+                // IP echo (off unless configured AND the answer turns it on; see
+                // DeferredLookup.shouldFetchIPEchoToken): the miss event is sent from the
+                // background once the echo answered or timed out (3 s), with the token when
+                // one came back. initialize() does not wait for it.
+                if DeferredLookup.shouldFetchIPEchoToken(responseBody: json, host: config?.ipEchoHost),
+                   let echoURL = DeferredLookup.ipEchoURL(host: config?.ipEchoHost),
+                   await attributionManager?.hasAttemptedIPEcho() == false {
+                    // Same read as the plain miss path below: passed through as-is.
+                    let windowMinutes = json["window_minutes"]
+                    let manager = attributionManager
+                    let task = Task { [weak self] in
+                        let token = await DeferredLookup.fetchIPV4Token(url: echoURL)
+                        var extra = missExtra
+                        if let token = token { extra[DeferredLookup.ipV4TokenField] = token }
+                        await self?.trackAttributionMatchOutcome(
+                            matched: false, reason: missReason, windowMinutes: windowMinutes, extra: extra
+                        )
+                        // Spent only once the miss event is out: a process killed mid-echo
+                        // asks again on the next launch instead of losing the miss.
+                        await manager?.markIPEchoAttempted()
+                    }
+                    preInitLock.withLock { ipEchoMissTask = task }
+                    return
+                }
                 await trackAttributionMatchOutcome(
                     matched: false,
-                    reason: json["reason"] as? String ?? "no_candidates",
+                    reason: missReason,
                     windowMinutes: json["window_minutes"],
-                    extra: timeoutRetried ? ["timeout_retry": true] : [:]
+                    extra: missExtra
                 )
                 return
             }
@@ -1554,6 +1589,28 @@ public class DatalyrSDK {
     /// - Returns: Anonymous identifier
     public func getAnonymousId() -> String {
         return anonymousId
+    }
+
+    /// A UUID the app can pass as `appAccountToken` to a StoreKit 2 purchase
+    /// (`product.purchase(options: [.appAccountToken(token)])`), so a later App Store
+    /// server notification for that purchase can be tied back to this install.
+    ///
+    /// It is the UUID inside this install's anonymous id (`anon_<UUID>`), so it maps back
+    /// to the id every event already carries without any lookup table. It changes when
+    /// `reset()` rotates the anonymous id. nil before `initialize()`, or when the stored
+    /// anonymous id is not in the `anon_<UUID>` form.
+    ///
+    /// The SDK does not call StoreKit and does not change any purchase: using this is up to
+    /// the app.
+    public func appAccountToken() -> UUID? {
+        return DatalyrSDK.appAccountToken(fromAnonymousId: anonymousId)
+    }
+
+    /// The UUID in an `anon_<UUID>` anonymous id, else nil.
+    internal static func appAccountToken(fromAnonymousId id: String) -> UUID? {
+        let prefix = "anon_"
+        guard id.hasPrefix(prefix) else { return nil }
+        return UUID(uuidString: String(id.dropFirst(prefix.count)))
     }
 
     /// Set attribution data manually

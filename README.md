@@ -4,7 +4,6 @@
 </picture>
 
 <p align="center">
-  <a href="https://cocoapods.org/pods/DatalyrSDK"><img alt="CocoaPods" src="https://img.shields.io/cocoapods/v/DatalyrSDK?color=EA580C&label=pod"></a>
   <a href="https://swiftpackageindex.com/datalyr/swift"><img alt="Swift Package Manager" src="https://img.shields.io/badge/SPM-compatible-EA580C"></a>
   <a href="https://github.com/datalyr/swift/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/datalyr/swift/actions/workflows/ci.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-111111"></a>
@@ -28,20 +27,22 @@ The SDK supports iOS 13 and later.
 
 1. In Xcode, open **File > Add Package Dependencies**.
 2. Enter `https://github.com/datalyr/swift`.
-3. Select version 2.3.0.
+3. Select version 2.4.0.
 4. Add the `DatalyrSDK` product to your app target.
 
 Or add it to `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/datalyr/swift", from: "2.3.0")
+.package(url: "https://github.com/datalyr/swift", from: "2.4.0")
 ```
 
 **CocoaPods:**
 
 ```ruby
-pod 'DatalyrSDK', '~> 2.3.0'
+pod 'DatalyrSDK', :git => 'https://github.com/datalyr/swift.git', :tag => '2.4.0'
 ```
+
+CocoaPods no longer accepts new versions, so install 2.4.0 and later from the Git tag. The newest version on CocoaPods is 2.3.0.
 
 Run `pod install`. Then open the generated `.xcworkspace`.
 

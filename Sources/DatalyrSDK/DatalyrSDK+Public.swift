@@ -129,6 +129,12 @@ public func datalyrGetAnonymousId() -> String {
     return DatalyrSDK.shared.getAnonymousId()
 }
 
+/// Global convenience function for a StoreKit 2 `appAccountToken`
+/// - Returns: The UUID in this install's anonymous id, or nil before `initialize()`
+public func datalyrAppAccountToken() -> UUID? {
+    return DatalyrSDK.shared.appAccountToken()
+}
+
 // MARK: - SKAdNetwork Global Convenience Functions
 
 /// Global convenience function to track events with automatic SKAdNetwork conversion value encoding

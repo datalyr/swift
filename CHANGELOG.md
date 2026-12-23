@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [2.3.1] - Unreleased
+## Unreleased
 
 ### Fixed
 - Events from users who allowed tracking now go to `tracking.datalyr.com`, the tracking domain the privacy manifest declares, with the advertising ID (IDFA). Since 2.1.16 every event went to `ingest.datalyr.com`, because the check that chose the host never read the IDFA. No events were lost.
@@ -11,6 +11,15 @@ All notable changes to this project will be documented in this file.
 - Events sent without permission are unchanged, byte for byte, except in one short window: an event made before the user answered the prompt, or before tracking was turned off, and sent after it, has `att_status` and `advertiser_tracking_enabled` (also in `advertiser_data`) set to the permission at the moment it is sent, and no IDFA or AppLovin `alart`. This also covers retries and events saved by an earlier launch.
 - If `tracking.datalyr.com` does not answer, or answers an HTTP error other than 429, the event is sent to `ingest.datalyr.com` at once, without the IDFA and with the same event id, and the tracking domain is skipped for 10 minutes. A 429 or an answer with `Retry-After` follows the normal retry rules, waiting as long as the server asks; after 3 such answers in a row for one event, its next attempt goes to `ingest.datalyr.com` without the IDFA and the tracking domain is skipped for 10 minutes. A blocked request never holds later events.
 - `initialize()` timing is unchanged from 2.3.0. With `useServerTracking: false` every event still goes to your own `endpoint`, unchanged.
+
+## [2.4.0] - 2026-12-16
+
+Minor version. Every new option is off by default: with no config change the SDK behaves as 2.3.0.
+
+### Added
+- `DatalyrConfig.ipEchoHost` (default nil = off). When set, and the install lookup answers a miss that carries `install_alt_ip_shadow: true`, the SDK asks that IPv4-only host once per install (`GET /attribution/ip-echo`, 3 s limit, no API key or identifier) for a server-signed token naming the phone's IPv4 address, and attaches it as `ip_v4_token` to the `$attribution_match` miss event. That miss event is then sent from the background once the echo answers or times out; `initialize()` does not wait for it. No raw IP is read or sent by the SDK. Never asked after an `att_not_authorized` answer or on a match. Server support pending.
+- When `DatalyrConfig.ipEchoHost` is set (the same opt-in as the IP echo; default nil = not sent, and the lookup body is unchanged), the install lookup (`POST /attribution/deferred-lookup`) also sends `install_time`: the install's first SDK launch as ISO 8601 UTC with milliseconds, on the first lookup and on every retry (later launches, the first-hour timeout retry, the re-run after an ATT grant). The server can then judge a late retry against the install moment. Omitted when the install time is unknown. Server support pending; servers that do not read it ignore it.
+- `appAccountToken()` (and `datalyrAppAccountToken()`): a UUID the app can pass as StoreKit 2's `appAccountToken` purchase option. It is the UUID inside the install's anonymous id (`anon_<UUID>`), so it maps back to the id events already carry; it changes on `reset()`, and is nil before `initialize()`. The SDK does not call StoreKit or change any purchase.
 
 ## [2.3.0] - 2026-11-25
 
