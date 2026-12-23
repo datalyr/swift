@@ -1855,11 +1855,9 @@ public class DatalyrSDK {
     /// Call with EXACTLY the id you hand the provider — e.g.
     /// `await DatalyrSDK.shared.bindProviderIdentity(namespace: "revenuecat", providerUserId: Purchases.shared.appUserID)`
     /// right after configuring that SDK. Emits a deterministic identity edge
-    /// (install ↔ ext:<namespace>) so provider webhooks resolve to this person
-    /// through the backend registry without depending on `datalyr_id`
-    /// attribute forwarding, and the backend gains a real eligible/complete
-    /// coverage denominator for the handoff. Safe to call on every launch —
-    /// the backend edge write is idempotent.
+    /// (install ↔ ext:<namespace>) so the provider's webhooks are matched to this
+    /// person without forwarding `datalyr_id` as an attribute. Safe to call on
+    /// every launch: the same link is stored once.
     public func bindProviderIdentity(namespace: String, providerUserId: String) async {
         let ns = namespace.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let id = providerUserId.trimmingCharacters(in: .whitespacesAndNewlines)
