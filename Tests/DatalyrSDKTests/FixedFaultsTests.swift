@@ -46,7 +46,7 @@ final class FixedFaultsTests: XCTestCase {
         // End-to-end: track() and identify() with Date/URL values must not crash. These run
         // before initialize() so they exercise the pre-init buffering path too (no network).
         await DatalyrSDK.shared.track("signup", eventData: ["signup_date": Date(), "url": URL(string: "https://x.co")!])
-        await DatalyrSDK.shared.identify("u_fsr1", properties: ["joined": Date(), "ref": URL(string: "https://x.co")!])
+        await DatalyrSDK.shared.identify("user_1", properties: ["joined": Date(), "ref": URL(string: "https://x.co")!])
         XCTAssertTrue(true, "reached here without an NSException terminating the test process")
     }
 

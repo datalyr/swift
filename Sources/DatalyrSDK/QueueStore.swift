@@ -25,7 +25,8 @@ internal final class QueueStore {
     private let folder: URL
     /// What is on disk, by queue number.
     private var saved: [Int: Mark] = [:]
-    /// Bytes of each event on disk, by queue number.
+    /// Bytes of each event, by queue number: of one that could not be written too, because
+    /// it waits in memory.
     private(set) var sizes: [Int: Int] = [:]
     private(set) var totalSize = 0
     /// Files load() could not read.
@@ -102,9 +103,9 @@ internal final class QueueStore {
                 // An event that has no stored form is sent from memory; it does not make the
                 // save incomplete, trying again would not help.
                 guard let data = try? encoder.encode(event) else { return }
+                setSize(data.count, number: event.queueNumber)
                 if write(data, number: event.queueNumber) {
                     saved[event.queueNumber] = mark
-                    setSize(data.count, number: event.queueNumber)
                 } else {
                     complete = false
                 }
@@ -116,8 +117,10 @@ internal final class QueueStore {
                 complete = false
             } else {
                 saved[number] = nil
-                setSize(nil, number: number)
             }
+        }
+        for number in sizes.keys where !current.contains(number) && saved[number] == nil {
+            setSize(nil, number: number)
         }
         return complete
     }
