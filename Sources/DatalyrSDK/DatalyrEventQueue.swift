@@ -59,6 +59,10 @@ internal class DatalyrEventQueue {
     private let saveLock = NSLock()
     /// The `revision` on disk (under saveLock).
     private var savedRevision = 0
+    /// Removes the other copy of events that were moved into the queue. Runs right after the
+    /// next save that works, so a full disk or a kill leaves two copies, never none (under
+    /// saveLock).
+    private var onceSaved: [() -> Void] = []
     // DispatchSourceTimer (not Timer): the queue initializes on a cooperative-pool Task with
     // no running RunLoop, so a Timer.scheduledTimer registered there would NEVER fire. A
     // dispatch-source timer on processingQueue fires regardless of any run loop.
@@ -306,6 +310,7 @@ internal class DatalyrEventQueue {
     func clear() async {
         await waitForInitialization()
         queueLock.withLock { queue.removeAll() }
+        saveLock.withLock { store.removeUnreadable() }
         persistQueue()
         debugLog("Event queue cleared")
     }
@@ -387,13 +392,14 @@ internal class DatalyrEventQueue {
             if !replays.isEmpty {
                 queueLock.withLock { putInFront(replays) }
             }
-            persistQueue()
-            afterReplayPersistForTesting?()
-            if dropped > 0 {
-                ledger.countDrop(.deadLetterExpired, dropped)
-                errorLog("Dropped \(dropped) undeliverable dead-letter event(s) (replayed \(Self.maxDeadLetterReplays)× or older than 7 days)")
+            persistQueue { [ledger, afterReplayPersistForTesting] in
+                afterReplayPersistForTesting?()
+                if dropped > 0 {
+                    ledger.countDrop(.deadLetterExpired, dropped)
+                    errorLog("Dropped \(dropped) undeliverable dead-letter event(s) (replayed \(Self.maxDeadLetterReplays)× or older than 7 days)")
+                }
+                ledger.removeDeadLetters(dead)
             }
-            ledger.removeDeadLetters(eventIds: Set(dead.map { $0.payload.eventId }))
             debugLog("Replayed \(replays.count) dead-letter event(s) for one more delivery attempt")
         }
 
@@ -413,17 +419,16 @@ internal class DatalyrEventQueue {
     }
 
     /// Releases up to 2.4.0 kept the queue as one UserDefaults value. Its events are moved to
-    /// the new store once; the old value goes only after they are saved there, so a kill in
-    /// between leaves them in both places, never in neither.
+    /// the new store once; the old value goes only after they are saved there.
     private func importQueueFromUserDefaults() {
         guard let old = storage.getCodableArraySync(StorageKeys.eventQueue, type: QueuedEvent.self) else { return }
         queueLock.withLock {
-            let known = Set(queue.map { $0.payload.eventId })
-            putInFront(old.filter { !known.contains($0.payload.eventId) }) // known: moved before the kill
+            // Already here: moved by a launch that was killed half-way. Taken again, in order.
+            let ids = Set(old.map { $0.payload.eventId })
+            queue.removeAll { ids.contains($0.payload.eventId) }
+            putInFront(old)
         }
-        persistQueue()
-        let saved = saveLock.withLock { queueLock.withLock { savedRevision == revision } }
-        if saved { storage.removeValueSync(StorageKeys.eventQueue) }
+        persistQueue { [storage] in storage.removeValueSync(StorageKeys.eventQueue) }
         debugLog("Moved \(old.count) event(s) from the previous queue storage")
     }
 
@@ -613,13 +618,19 @@ internal class DatalyrEventQueue {
 
     static func dropCountKey(_ reason: DropReason) -> String { QueueLedger.dropCountKey(reason) }
 
-    /// Persist queue to storage
-    private func persistQueue() {
+    /// Persist queue to storage. `then` runs once the queue as it is now is saved: right
+    /// away, or after a later save if this one fails.
+    private func persistQueue(then: (() -> Void)? = nil) {
         saveLock.withLock {
+            if let then = then { onceSaved.append(then) }
             let (current, currentRevision) = queueLock.withLock { (queue, revision) }
-            // Already saved by a call that got here first.
-            guard currentRevision != savedRevision else { return }
-            if store.save(current) { savedRevision = currentRevision }
+            // Otherwise already saved by a call that got here first.
+            if currentRevision != savedRevision {
+                guard store.save(current) else { return }
+                savedRevision = currentRevision
+            }
+            onceSaved.forEach { $0() }
+            onceSaved = []
         }
     }
 

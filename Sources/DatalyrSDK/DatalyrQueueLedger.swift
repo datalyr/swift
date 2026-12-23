@@ -77,12 +77,14 @@ internal final class QueueLedger {
         locked { storage.getCodableArraySync(StorageKeys.deadLetterQueue, type: QueuedEvent.self) ?? [] }
     }
 
-    /// Removes the entries with these event ids, keeping any added since they were read.
-    func removeDeadLetters(eventIds: Set<String>) {
-        guard !eventIds.isEmpty else { return }
+    /// Removes these entries, keeping any added since they were read, also one that is back
+    /// for the same event (it carries a higher replay count).
+    func removeDeadLetters(_ entries: [QueuedEvent]) {
+        guard !entries.isEmpty else { return }
+        let replays = Dictionary(entries.map { ($0.payload.eventId, $0.replayCount) }, uniquingKeysWith: max)
         locked {
             var dl = storage.getCodableArraySync(StorageKeys.deadLetterQueue, type: QueuedEvent.self) ?? []
-            dl.removeAll { eventIds.contains($0.payload.eventId) }
+            dl.removeAll { entry in replays[entry.payload.eventId].map { entry.replayCount <= $0 } ?? false }
             storage.setCodableArraySync(StorageKeys.deadLetterQueue, value: dl)
         }
     }

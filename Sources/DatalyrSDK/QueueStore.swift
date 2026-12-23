@@ -25,6 +25,8 @@ internal final class QueueStore {
     private let folder: URL
     /// What is on disk, by queue number.
     private var saved: [Int: Mark] = [:]
+    /// Files load() could not read.
+    private var unreadable: [URL] = []
     /// The range of numbers seen by load(), files that could not be read included.
     private(set) var usedNumbers = QueueStore.firstNumber...QueueStore.firstNumber
 
@@ -43,7 +45,18 @@ internal final class QueueStore {
     /// The stored events in queue order.
     func load() -> [QueuedEvent] {
         saved = [:]
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        unreadable = []
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        } catch {
+            if FileManager.default.fileExists(atPath: folder.path) {
+                // What is in there is unknown: far away from it, so nothing is overwritten.
+                let free = Self.firstNumber + Int(Date().timeIntervalSince1970)
+                usedNumbers = free...free
+            }
+            return []
+        }
         let numbered = files.compactMap { file in Self.number(of: file).map { (number: $0, file: file) } }
         if let lowest = numbered.map(\.number).min(), let highest = numbered.map(\.number).max() {
             usedNumbers = lowest...highest
@@ -51,7 +64,10 @@ internal final class QueueStore {
         var events: [QueuedEvent] = []
         let decoder = JSONDecoder()
         for (number, file) in numbered.sorted(by: { $0.number < $1.number }) {
-            guard let data = try? Data(contentsOf: file) else { continue } // unreadable now, maybe not later
+            guard let data = try? Data(contentsOf: file) else {
+                unreadable.append(file) // now, maybe not at the next launch
+                continue
+            }
             guard var event = try? decoder.decode(QueuedEvent.self, from: data) else {
                 try? FileManager.default.removeItem(at: file)
                 continue
@@ -76,20 +92,31 @@ internal final class QueueStore {
             let mark = Mark(event)
             guard saved[event.queueNumber] != mark else { continue }
             // Foundation leaves temporary objects behind that a busy thread never frees.
-            let written = autoreleasepool {
-                (try? encoder.encode(event)).map { write($0, number: event.queueNumber) } ?? false
+            autoreleasepool {
+                // An event that has no stored form is sent from memory; it does not make the
+                // save incomplete, trying again would not help.
+                guard let data = try? encoder.encode(event) else { return }
+                if write(data, number: event.queueNumber) {
+                    saved[event.queueNumber] = mark
+                } else {
+                    complete = false
+                }
             }
-            guard written else {
-                complete = false
-                continue
-            }
-            saved[event.queueNumber] = mark
         }
         for number in saved.keys where !current.contains(number) {
             try? FileManager.default.removeItem(at: url(number))
-            saved[number] = nil
+            if FileManager.default.fileExists(atPath: url(number).path) {
+                complete = false
+            } else {
+                saved[number] = nil
+            }
         }
         return complete
+    }
+
+    func removeUnreadable() {
+        unreadable.forEach { try? FileManager.default.removeItem(at: $0) }
+        unreadable = []
     }
 
     private func write(_ data: Data, number: Int) -> Bool {

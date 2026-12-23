@@ -105,13 +105,77 @@ final class QueuePersistenceTests: XCTestCase {
         let old = await DatalyrStorage.shared.getData(StorageKeys.eventQueue)
         XCTAssertNil(old)
 
-        // Killed after the files were written but before the old value was removed.
+        // Killed while the files were being written: c is missing, the old value is there.
+        try FileManager.default.removeItem(at: file(QueueOnDisk.events()[2]))
         await DatalyrStorage.shared.setCodableArray(StorageKeys.eventQueue,
                                                     value: ["a", "b", "c", "d"].map { QueuedEvent(payload: payload($0)) })
         let queue = offlineQueue()
         await queue.waitForInitialization()
-        XCTAssertEqual(savedIds().sorted(), ["a", "b", "c", "d"])
+        XCTAssertEqual(savedIds(), ["a", "b", "c", "d"])
         XCTAssertEqual(queue.getStats().queueSize, 4)
+    }
+
+    // MARK: - A disk that takes nothing (full)
+
+    /// A folder below a plain file cannot be made, so every save fails until `repair()`.
+    private func brokenDisk() throws -> (store: () -> QueueStore, repair: () throws -> Void) {
+        let blocker = FileManager.default.temporaryDirectory.appendingPathComponent("datalyr-\(UUID().uuidString)")
+        try Data().write(to: blocker)
+        addTeardownBlock { try? FileManager.default.removeItem(at: blocker) }
+        return ({ QueueStore(folder: blocker.appendingPathComponent("queue")) },
+                { try FileManager.default.removeItem(at: blocker) })
+    }
+
+    private func offlineQueue(store: QueueStore) -> DatalyrEventQueue {
+        let client = DatalyrHTTPClient(endpoint: "https://ingest.example.invalid/track", config: HTTPClientConfig(apiKey: "dk_fake"))
+        let queue = DatalyrEventQueue(httpClient: client, config: QueueConfig(flushInterval: 3600), startsNetworkMonitor: false, store: store)
+        queue.setOnlineStatus(false)
+        return queue
+    }
+
+    /// Undeliverable events go back into the queue at launch. They stay in their own store
+    /// until the queue holding them is saved.
+    func testUndeliverableEventsAreKeptUntilTheQueueIsSaved() async throws {
+        let ledger = QueueLedger.shared
+        ledger.appendDeadLetter(QueuedEvent(payload: payload("purchase_1")), capacity: 100, isCritical: { _ in true })
+        let disk = try brokenDisk()
+        await offlineQueue(store: disk.store()).waitForInitialization()
+        XCTAssertEqual(ledger.deadLetterEntries().map(\.payload.eventId), ["purchase_1"])
+
+        try disk.repair()
+        let store = disk.store()
+        await offlineQueue(store: store).waitForInitialization()
+        XCTAssertEqual(ledger.deadLetterEntries().count, 0)
+        XCTAssertEqual(disk.store().load().map(\.payload.eventId), ["purchase_1"])
+    }
+
+    /// The old release's queue stays until its events are saved, and goes with the first save
+    /// that works: a later launch must not send them again.
+    func testTheOldQueueGoesWithTheFirstSaveThatWorks() async throws {
+        let old = ["a", "b"].map { QueuedEvent(payload: payload($0)) }
+        await DatalyrStorage.shared.setCodableArray(StorageKeys.eventQueue, value: old)
+        let disk = try brokenDisk()
+        let queue = offlineQueue(store: disk.store())
+        await queue.waitForInitialization()
+        var left = await DatalyrStorage.shared.getData(StorageKeys.eventQueue)
+        XCTAssertNotNil(left, "nothing is saved yet")
+
+        try disk.repair()
+        queue.setOnlineStatus(true)
+        await queue.flush()
+        XCTAssertEqual(IngestStub.eventIds, ["a", "b"])
+        left = await DatalyrStorage.shared.getData(StorageKeys.eventQueue)
+        XCTAssertNil(left, "delivered, so the next launch must not find them")
+    }
+
+    /// clear() also removes a file that could not be read at launch.
+    func testClearRemovesFilesThatCouldNotBeRead() async throws {
+        let folder = try XCTUnwrap(QueueStore.defaultFolder)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("1000000005.json"), withIntermediateDirectories: true)
+        let queue = offlineQueue()
+        await queue.enqueue(payload("a"))
+        await queue.clear()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), [])
     }
 
     /// Order and the retry state survive a relaunch.
