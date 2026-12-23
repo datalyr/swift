@@ -717,6 +717,8 @@ public struct AnyCodable: Codable {
         var container = encoder.singleValueContainer()
 
         switch value {
+        case _ where isBoolean(value):
+            try container.encode(value as? Bool)
         case let intValue as Int:
             try container.encode(intValue)
         // NaN and infinity have no JSON form. Throwing here would stop the whole saved queue
@@ -731,16 +733,14 @@ public struct AnyCodable: Codable {
             try container.encode(Double(floatValue))
         case let stringValue as String:
             try container.encode(stringValue)
-        case let boolValue as Bool:
-            try container.encode(boolValue)
         case let dateValue as Date:
             try container.encode(ISO8601DateFormatter().string(from: dateValue))
         case let urlValue as URL:
             try container.encode(urlValue.absoluteString)
         case let numberValue as NSNumber:
-            // NSNumber can wrap bool, int, or double
-            if CFGetTypeID(numberValue) == CFBooleanGetTypeID() {
-                try container.encode(numberValue.boolValue)
+            // Decimal, CGFloat, Int64 and the like
+            if !numberValue.doubleValue.isFinite {
+                try container.encodeNil()
             } else if numberValue.doubleValue == Double(numberValue.intValue) {
                 try container.encode(numberValue.intValue)
             } else {
