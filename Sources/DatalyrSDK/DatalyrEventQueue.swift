@@ -183,12 +183,13 @@ internal class DatalyrEventQueue {
                 // the evicted one so it's replayed on the next launch rather than lost forever.
                 // All-critical → evict the oldest (still dead-lettered, capped at 100).
                 // An event being sent now stays: set aside, it would be sent twice.
-                let idx = queue.firstIndex(where: { !_sending.contains($0.queueNumber) && !Self.isCriticalEvent($0) })
-                    ?? queue.firstIndex(where: { !_sending.contains($0.queueNumber) })
-                    ?? 0
-                let removed = queue.remove(at: idx)
-                evicted = removed
-                debugLog("Queue full (\(config.maxQueueSize)); evicting \(removed.payload.eventName) → dead-letter")
+                // If all of them are being sent, the queue is one longer until they are gone.
+                if let idx = queue.firstIndex(where: { !_sending.contains($0.queueNumber) && !Self.isCriticalEvent($0) })
+                    ?? queue.firstIndex(where: { !_sending.contains($0.queueNumber) }) {
+                    let removed = queue.remove(at: idx)
+                    evicted = removed
+                    debugLog("Queue full (\(config.maxQueueSize)); evicting \(removed.payload.eventName) → dead-letter")
+                }
             }
 
             queuedEvent.queueNumber = nextNumber
