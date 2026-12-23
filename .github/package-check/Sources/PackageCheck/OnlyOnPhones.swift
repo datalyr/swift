@@ -36,7 +36,9 @@ func checkConversionValues(_ encoder: ConversionValueEncoder, _ result: Conversi
     let dictionary: [String: Any] = info.dictionary
     print(framework.rawValue as String, info.version as String, facts, dictionary)
 
-    print([SKANCoarseValue.low, .medium, .high].map { $0.rawValue as String })
+    if #available(iOS 16.1, *) {
+        print([SKANCoarseValue.low, .medium, .high].map { $0.rawValue as String })
+    }
 
     do {
         try await bridge.registerForAttribution()
