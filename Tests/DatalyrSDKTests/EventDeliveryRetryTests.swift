@@ -150,7 +150,7 @@ final class EventDeliveryRetryTests: XCTestCase {
             await clearStorage()
             IngestStub.script([.status(code)])
             let queue = await makeQueue()
-            await queue.enqueue(payload(id: "evt_2xx_\(code)"))
+            await queue.enqueue(payload(id: "evt_2xx_\(code)"))?.value
             XCTAssertEqual(queue.getStats().queueSize, 0, "HTTP \(code) is stored")
             clock.advance(3600)
             await queue.flush()
@@ -162,7 +162,7 @@ final class EventDeliveryRetryTests: XCTestCase {
         // Ingest answers a repeated event id with 200 {success:false, error:"Duplicate event detected"}.
         IngestStub.script([.status(200)])
         let queue = await makeQueue()
-        await queue.enqueue(payload(id: "evt_dup"))
+        await queue.enqueue(payload(id: "evt_dup"))?.value
         XCTAssertEqual(queue.getStats().queueSize, 0)
     }
 
@@ -171,7 +171,7 @@ final class EventDeliveryRetryTests: XCTestCase {
     func testServerErrorKeepsEventAndRetriesSameEventId() async {
         IngestStub.script([.status(500), .status(502), .status(200)])
         let queue = await makeQueue()
-        await queue.enqueue(payload(id: "evt_5xx"))
+        await queue.enqueue(payload(id: "evt_5xx"))?.value
         XCTAssertEqual(queue.getStats().queueSize, 1, "kept after a 500")
 
         await queue.flush() // before the backoff: nothing is sent
@@ -194,7 +194,7 @@ final class EventDeliveryRetryTests: XCTestCase {
     func testBackoffDoublesAndIsCapped() async {
         IngestStub.handler = { _ in .status(500) }
         let queue = await makeQueue(maxRetryCount: 50)
-        await queue.enqueue(payload(id: "evt_backoff"))
+        await queue.enqueue(payload(id: "evt_backoff"))?.value
         var waits: [TimeInterval] = []
         for _ in 0..<12 {
             waits.append(queue.retryNotBefore - clock.now)
@@ -211,7 +211,7 @@ final class EventDeliveryRetryTests: XCTestCase {
     func test503HonoursRetryAfter() async {
         IngestStub.script([.status(503, headers: ["Retry-After": "5"]), .status(200)])
         let queue = await makeQueue()
-        await queue.enqueue(payload(id: "evt_503"))
+        await queue.enqueue(payload(id: "evt_503"))?.value
         let wait = queue.retryNotBefore - clock.now
         XCTAssertGreaterThanOrEqual(wait, 5 - 0.001, "never earlier than Retry-After")
         XCTAssertLessThanOrEqual(wait, 5 * 1.25 + 0.001, "at most 25% jitter")
@@ -228,7 +228,7 @@ final class EventDeliveryRetryTests: XCTestCase {
         let maxRetry = 3
         IngestStub.script(Array(repeating: .status(429, headers: ["Retry-After": "60"]), count: maxRetry + 2) + [.status(200)])
         let queue = await makeQueue(maxRetryCount: maxRetry)
-        await queue.enqueue(payload(id: "evt_429"))
+        await queue.enqueue(payload(id: "evt_429"))?.value
         for _ in 0..<(maxRetry + 1) {
             let wait = queue.retryNotBefore - clock.now
             XCTAssertGreaterThanOrEqual(wait, 60 - 0.001)
@@ -248,7 +248,7 @@ final class EventDeliveryRetryTests: XCTestCase {
                                       .dnsLookupFailed, .secureConnectionFailed, .cancelled, .networkConnectionLost]
         IngestStub.script(codes.map { .failure($0) } + [.status(200)])
         let queue = await makeQueue(maxRetryCount: 50)
-        await queue.enqueue(payload(id: "evt_net"))
+        await queue.enqueue(payload(id: "evt_net"))?.value
         for _ in codes {
             XCTAssertEqual(queue.getStats().queueSize, 1)
             await retryNow(queue)
@@ -262,7 +262,7 @@ final class EventDeliveryRetryTests: XCTestCase {
         IngestStub.handler = { _ in .status(503) }
         let queue = await makeQueue()
         queue.setOnlineStatus(false)
-        for i in 0..<5 { await queue.enqueue(payload(id: "evt_batch_\(i)")) }
+        for i in 0..<5 { await queue.enqueue(payload(id: "evt_batch_\(i)"))?.value }
         queue.setOnlineStatus(true)
         try? await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertEqual(IngestStub.eventIds, ["evt_batch_0"], "one request while the server is failing, not one per event")
@@ -277,7 +277,7 @@ final class EventDeliveryRetryTests: XCTestCase {
         IngestStub.handler = { _ in clock.now < outageEnds ? .status(503) : .status(200) }
         let queue = await makeQueue()
         let ids = (0..<25).map { "evt_outage_\($0)" }
-        for id in ids { await queue.enqueue(payload(id: id)) }
+        for id in ids { await queue.enqueue(payload(id: id))?.value }
 
         var rounds = 0
         while queue.getStats().queueSize > 0 && rounds < 100 {
@@ -298,7 +298,7 @@ final class EventDeliveryRetryTests: XCTestCase {
     func testAttemptCapMovesToDeadLetterNotDropped() async {
         IngestStub.handler = { _ in .status(500) }
         let queue = await makeQueue(maxRetryCount: 3)
-        await queue.enqueue(payload("purchase", id: "evt_cap"))
+        await queue.enqueue(payload("purchase", id: "evt_cap"))?.value
         await retryNow(queue)
         await retryNow(queue)
         XCTAssertEqual(queue.getStats().queueSize, 0)
@@ -319,7 +319,7 @@ final class EventDeliveryRetryTests: XCTestCase {
             let failed = NSLock()
             var hookCalls = 0
             queue.onDeadLetter = { _, _ in failed.withLock { hookCalls += 1 } }
-            await queue.enqueue(payload(id: "evt_final_\(code)"))
+            await queue.enqueue(payload(id: "evt_final_\(code)"))?.value
             XCTAssertEqual(queue.getStats().queueSize, 0, "HTTP \(code) is final")
             XCTAssertEqual(queue.getStats().droppedEventsByReason["rejected"], 1, "HTTP \(code) is counted")
             XCTAssertEqual(failed.withLock { hookCalls }, 1, "the app's delegate hears about it")
@@ -338,7 +338,7 @@ final class EventDeliveryRetryTests: XCTestCase {
             await clearStorage()
             IngestStub.handler = { _ in .status(code) }
             let queue = await makeQueue()
-            await queue.enqueue(payload(id: "evt_auth_\(code)"))
+            await queue.enqueue(payload(id: "evt_auth_\(code)"))?.value
             XCTAssertEqual(queue.getStats().queueSize, 1, "kept: the key may be fixed")
             clock.advance(5 * 60)
             await queue.flush()
@@ -366,7 +366,7 @@ final class EventDeliveryRetryTests: XCTestCase {
     func testRefusedKeyThatIsFixedDeliversTheEvent() async {
         IngestStub.script([.status(401), .status(200)])
         let queue = await makeQueue()
-        await queue.enqueue(payload(id: "evt_auth_fixed"))
+        await queue.enqueue(payload(id: "evt_auth_fixed"))?.value
         await retryNow(queue)
         XCTAssertEqual(queue.getStats().queueSize, 0)
         XCTAssertEqual(queue.getStats().droppedEvents, 0)
@@ -382,8 +382,8 @@ final class EventDeliveryRetryTests: XCTestCase {
             + (0..<(DatalyrEventQueue.maxDeadLetter - 1)).map { QueuedEvent(payload: payload("pageview", id: "evt_dl_\($0)")) }
         await DatalyrStorage.shared.setCodableArray(StorageKeys.deadLetterQueue, value: full)
 
-        await queue.enqueue(payload("pageview", id: "evt_live_1"))
-        await queue.enqueue(payload("pageview", id: "evt_live_2")) // evicts evt_live_1 into the full store
+        await queue.enqueue(payload("pageview", id: "evt_live_1"))?.value
+        await queue.enqueue(payload("pageview", id: "evt_live_2"))?.value // evicts evt_live_1 into the full store
 
         let dead = await deadLetter()
         XCTAssertEqual(dead.count, DatalyrEventQueue.maxDeadLetter, "the store stays capped")
@@ -405,7 +405,7 @@ final class EventDeliveryRetryTests: XCTestCase {
     func testDropCountsSurviveARelaunch() async {
         IngestStub.script([.status(400)])
         let first = await makeQueue()
-        await first.enqueue(payload(id: "evt_count"))
+        await first.enqueue(payload(id: "evt_count"))?.value
         XCTAssertEqual(first.getStats().droppedEvents, 1)
         let second = await makeQueue()
         XCTAssertGreaterThanOrEqual(second.getStats().droppedEventsByReason["rejected"] ?? 0, 1)
@@ -436,7 +436,7 @@ final class EventDeliveryRetryTests: XCTestCase {
     func testRetryAfterIsClampedToFiveMinutes() async {
         IngestStub.script([.status(503, headers: ["Retry-After": "86400"])])
         let queue = await makeQueue()
-        await queue.enqueue(payload(id: "evt_clamp"))
+        await queue.enqueue(payload(id: "evt_clamp"))?.value
         XCTAssertEqual(queue.retryNotBefore - clock.now, DatalyrEventQueue.maxBackoff, accuracy: 0.01)
     }
 
@@ -458,7 +458,7 @@ final class EventDeliveryRetryTests: XCTestCase {
         let queue = await makeQueue()
         queue.setOnlineStatus(false)
         let ids = (0..<5).map { "evt_part_\($0)" }
-        for id in ids { await queue.enqueue(payload(id: id)) }
+        for id in ids { await queue.enqueue(payload(id: id))?.value }
         queue.setOnlineStatus(true)
         await queue.flush()
         XCTAssertEqual(IngestStub.eventIds, Array(ids.prefix(3)), "two delivered, the third failed, the batch stopped")
@@ -578,7 +578,7 @@ final class EventDeliveryRetryTests: XCTestCase {
     func testClockSetBackDoesNotStopDelivery() async throws {
         IngestStub.script([.status(503)])
         let queue = await makeQueue()
-        await queue.enqueue(payload(id: "first"))
+        await queue.enqueue(payload(id: "first"))?.value
         XCTAssertEqual(IngestStub.eventIds, ["first"])
 
         clock.advance(-24 * 60 * 60)
@@ -591,7 +591,7 @@ final class EventDeliveryRetryTests: XCTestCase {
     func testClockSetBackRestartsTheRefusalWindow() async throws {
         IngestStub.handler = { _ in .status(401) }
         let queue = await makeQueue()
-        await queue.enqueue(payload(id: "refused"))
+        await queue.enqueue(payload(id: "refused"))?.value
 
         clock.advance(-24 * 60 * 60)
         await queue.flush()
@@ -601,5 +601,48 @@ final class EventDeliveryRetryTests: XCTestCase {
         await retryNow(queue)
         XCTAssertEqual(queue.getStats().queueSize, 0)
         XCTAssertEqual(queue.getStats().droppedEventsByReason["refused"], 1)
+    }
+
+    // MARK: - Sending happens in the background
+
+    /// An endpoint that takes 2 s must not hold the caller of track().
+    func testEnqueueReturnsOnceSavedNotOnceSent() async throws {
+        IngestStub.handler = { _ in Thread.sleep(forTimeInterval: 2); return .status(200) }
+        let queue = await makeQueue()
+
+        let start = Date()
+        let send = await queue.enqueue(payload(id: "slow"))
+        XCTAssertLessThan(Date().timeIntervalSince(start), 1)
+        let saved = await DatalyrStorage.shared.getCodableArray(StorageKeys.eventQueue, type: QueuedEvent.self)
+        XCTAssertEqual(saved?.map(\.payload.eventId), ["slow"])
+
+        await send?.value
+        XCTAssertEqual(queue.getStats().queueSize, 0)
+    }
+
+    /// The app holds background time until flush() returns, so flush() must wait for a send
+    /// that something else started.
+    func testFlushWaitsForTheSendAlreadyUnderWay() async throws {
+        IngestStub.handler = { _ in Thread.sleep(forTimeInterval: 0.3); return .status(200) }
+        let queue = await makeQueue()
+        await queue.enqueue(payload(id: "one"))
+        await queue.enqueue(payload(id: "two"))
+        await queue.flush()
+        XCTAssertEqual(IngestStub.eventIds, ["one", "two"])
+        XCTAssertEqual(queue.getStats().queueSize, 0)
+        XCTAssertFalse(queue.getStats().isProcessing)
+    }
+
+    /// An event added just as a send ends is sent too, not left for the flush timer (an hour
+    /// away in this test).
+    func testEventsAddedWhileASendEndsAreNotLeftBehind() async throws {
+        let queue = await makeQueue()
+        for i in 0..<90 {
+            let send = await queue.enqueue(payload(id: "evt_\(i)"))
+            if i % 3 == 0 { await send?.value }
+        }
+        await queue.flush()
+        XCTAssertEqual(IngestStub.eventIds.sorted(), (0..<90).map { "evt_\($0)" }.sorted())
+        XCTAssertEqual(queue.getStats().queueSize, 0)
     }
 }

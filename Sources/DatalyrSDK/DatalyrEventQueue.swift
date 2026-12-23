@@ -150,8 +150,10 @@ internal class DatalyrEventQueue {
 
         // MARK: - Public Methods
     
-    /// Add an event to the queue
-    func enqueue(_ payload: EventPayload) async {
+    /// Saves an event and returns. Sending happens in the background, so the caller never
+    /// waits for the network; the returned task is that send (tests await it).
+    @discardableResult
+    func enqueue(_ payload: EventPayload) async -> Task<Void, Never>? {
         let queuedEvent = QueuedEvent(payload: payload)
         // A save made before the stored events are loaded would replace them.
         await waitForInitialization()
@@ -187,10 +189,9 @@ internal class DatalyrEventQueue {
         // Persist to storage (outside lock)
         persistQueue()
 
-        // Try to flush immediately if online
-        if shouldFlush {
-            await processQueue()
-        }
+        // Send right away if online
+        guard shouldFlush else { return nil }
+        return Task { [weak self] in await self?.processQueue() }
     }
 
     /// revenue/conversion events protected from queue-overflow eviction — the offline
@@ -233,10 +234,27 @@ internal class DatalyrEventQueue {
         return Task { [weak self] in await self?.processQueue() }
     }
 
-    /// Manually flush the queue
+    /// Sends what is queued and returns when that is done, or when sending has to wait
+    /// (offline, or a pause after a failed send). A send already under way is waited for: the
+    /// app asks for background time until flush() returns.
     func flush() async {
         debugLog("Manual flush requested")
+        await waitForInitialization()
         await processQueue()
+        await waitForSendInProgress()
+    }
+
+    /// Resumed when the send in progress ends. Under queueLock.
+    private var sendWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private func waitForSendInProgress() async {
+        await withCheckedContinuation { continuation in
+            let sending: Bool = queueLock.withLock {
+                if _isProcessing { sendWaiters.append(continuation) }
+                return _isProcessing
+            }
+            if !sending { continuation.resume() }
+        }
     }
     
     /// Set online/offline status
@@ -408,17 +426,24 @@ internal class DatalyrEventQueue {
         // retry. Counts removals directly rather than comparing before/after queue length:
         // an enqueue landing mid-batch used to make `after >= before` true and stop the drain
         // even though the batch had delivered fine.
+        var madeProgress = true
         while true {
             let current = now()
-            let hasWork: Bool = queueLock.withLock {
-                _isOnline && !queue.isEmpty && (current >= _retryNotBefore || current < _retryGateSetAt)
+            // "Nothing left" and "no longer sending" are decided together: an event added in
+            // between would be left for the flush timer.
+            let finished: [CheckedContinuation<Void, Never>]? = queueLock.withLock {
+                let gateOpen = current >= _retryNotBefore || current < _retryGateSetAt
+                if madeProgress && _isOnline && !queue.isEmpty && gateOpen { return nil }
+                _isProcessing = false
+                defer { sendWaiters = [] }
+                return sendWaiters
             }
-            guard hasWork else { break }
-            let removed = await processQueueInternal()
-            if removed == 0 { break }
+            if let finished = finished {
+                finished.forEach { $0.resume() }
+                return
+            }
+            madeProgress = await processQueueInternal() > 0
         }
-
-        queueLock.withLock { _isProcessing = false }
     }
     
     /// Internal queue processing logic. Returns the number of events removed from the queue

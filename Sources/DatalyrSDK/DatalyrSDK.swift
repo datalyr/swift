@@ -438,7 +438,10 @@ public class DatalyrSDK {
         }
     }
     
-    /// Track a custom event
+    /// Track a custom event.
+    ///
+    /// Returns once the event is saved on the device; it is sent in the background. Call
+    /// `flush()` to wait for sending.
     /// - Parameters:
     ///   - eventName: Name of the event
     ///   - eventData: Optional event properties
@@ -476,8 +479,7 @@ public class DatalyrSDK {
     /// Validate an (already normalized) event and build its payload, without enqueueing it.
     /// Split from track() so identify/alias can build `$identify`/`$alias` under the
     /// identity lock (capturing the ids, user and provisional flag of that moment) and
-    /// enqueue after releasing it: enqueue awaits the queue flush, i.e. network I/O with
-    /// timeouts and retries, which must never hold up a logout reset().
+    /// enqueue after releasing it: a save to disk must not hold up a logout reset().
     private func prepareEvent(_ eventName: String, eventData: EventData?) async -> EventPayload? {
         guard validateEventName(eventName) else {
             errorLog("Invalid event name: \(eventName)")
@@ -920,9 +922,8 @@ public class DatalyrSDK {
             // consumed — email-only matches never bridged webhook conversions.)
             //
             // Built before the merge (its payload is the pre-merge state, as before),
-            // merged right after the last generation check, and enqueued LAST: enqueue
-            // awaits the queue flush (network I/O), and a reset() during that wait must
-            // not receive the previous user's click ids.
+            // merged right after the last generation check, and enqueued LAST: a reset()
+            // while enqueue is suspended must not receive the previous user's click ids.
             let bridgePayload = await prepareEvent("$web_attribution_matched", eventData: mergedData)
             guard identityGeneration == generation else {
                 debugLog("Web attribution answer arrived after a reset — dropped")
@@ -1259,9 +1260,8 @@ public class DatalyrSDK {
             if let timestamp = attribution["timestamp"] { matchData["web_timestamp"] = timestamp }
 
             // Same order as the email path: bridge payload built first, generation checked,
-            // merged, and the payload enqueued LAST — enqueue awaits the queue flush
-            // (network I/O), and a reset() during that wait must not receive this
-            // install's previous identity's click ids. A reset during the request drops
+            // merged, and the payload enqueued LAST: a reset() while enqueue is suspended
+            // must not receive the previous identity's click ids. A reset during the request drops
             // the merge and the bridge event (and the matched telemetry).
             let bridgePayload = await prepareEvent("$web_attribution_matched", eventData: matchData)
             guard identityGeneration == generation else {
@@ -1529,7 +1529,8 @@ public class DatalyrSDK {
         debugLog("User session reset complete")
     }
     
-    /// Manually flush the event queue
+    /// Sends the saved events now. Returns when they are sent, or when sending has to wait
+    /// (the device is offline, or the server asked for a pause).
     public func flush() async {
         guard initialized else {
             errorLog("SDK not initialized. Call initialize() first.")
