@@ -16,7 +16,9 @@ public struct AppleSearchAdsAttribution: Codable {
     public let clickDate: String?
     public let keyword: String?
     public let keywordId: Int?
+    /// Two-letter country or region code. Apple calls it `countryOrRegion`.
     public let region: String?
+    public let adId: Int?
 
     public init(
         attribution: Bool = false,
@@ -30,7 +32,8 @@ public struct AppleSearchAdsAttribution: Codable {
         clickDate: String? = nil,
         keyword: String? = nil,
         keywordId: Int? = nil,
-        region: String? = nil
+        region: String? = nil,
+        adId: Int? = nil
     ) {
         self.attribution = attribution
         self.orgId = orgId
@@ -44,6 +47,26 @@ public struct AppleSearchAdsAttribution: Codable {
         self.keyword = keyword
         self.keywordId = keywordId
         self.region = region
+        self.adId = adId
+    }
+
+    /// Apple's answer. It holds ids; the names are read in case Apple ever returns them.
+    init(json: [String: Any]) {
+        self.init(
+            attribution: json["attribution"] as? Bool ?? false,
+            orgId: json["orgId"] as? Int,
+            orgName: json["orgName"] as? String,
+            campaignId: json["campaignId"] as? Int,
+            campaignName: json["campaignName"] as? String,
+            adGroupId: json["adGroupId"] as? Int,
+            adGroupName: json["adGroupName"] as? String,
+            conversionType: json["conversionType"] as? String,
+            clickDate: json["clickDate"] as? String,
+            keyword: json["keyword"] as? String,
+            keywordId: json["keywordId"] as? Int,
+            region: json["countryOrRegion"] as? String,
+            adId: json["adId"] as? Int
+        )
     }
 
     enum CodingKeys: String, CodingKey {
@@ -59,6 +82,7 @@ public struct AppleSearchAdsAttribution: Codable {
         case keyword
         case keywordId
         case region
+        case adId
     }
 }
 
@@ -189,22 +213,8 @@ public class AppleSearchAdsIntegration {
 
                 // Parse the response
                 if let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    let hasAttribution = json["attribution"] as? Bool ?? false
-
-                    let attribution = AppleSearchAdsAttribution(
-                        attribution: hasAttribution,
-                        orgId: json["orgId"] as? Int,
-                        orgName: json["orgName"] as? String,
-                        campaignId: json["campaignId"] as? Int,
-                        campaignName: json["campaignName"] as? String,
-                        adGroupId: json["adGroupId"] as? Int,
-                        adGroupName: json["adGroupName"] as? String,
-                        conversionType: json["conversionType"] as? String,
-                        clickDate: json["clickDate"] as? String,
-                        keyword: json["keyword"] as? String,
-                        keywordId: json["keywordId"] as? Int,
-                        region: json["region"] as? String
-                    )
+                    let attribution = AppleSearchAdsAttribution(json: json)
+                    let hasAttribution = attribution.attribution
 
                     self.attributionData = attribution
                     self.fetched = true
@@ -282,7 +292,11 @@ public class AppleSearchAdsIntegration {
         if let clickDate = data.clickDate { dict["asa_click_date"] = clickDate }
         if let keyword = data.keyword { dict["asa_keyword"] = keyword }
         if let keywordId = data.keywordId { dict["asa_keyword_id"] = keywordId }
-        if let region = data.region { dict["asa_region"] = region }
+        if let adId = data.adId { dict["asa_ad_id"] = adId }
+        if let region = data.region {
+            dict["asa_country_or_region"] = region  // the name the React Native SDK sends
+            dict["asa_region"] = region
+        }
 
         return dict
     }
