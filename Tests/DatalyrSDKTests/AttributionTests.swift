@@ -325,6 +325,8 @@ final class AttributionTests: XCTestCase {
         await launch1.recordDeferredLookupAttempt()
 
         // Launch 2: first-launch marker is now spent, but no answer was ever received.
+        // (The install time is stored in whole milliseconds, so not within the same one.)
+        try? await Task.sleep(nanoseconds: 2_000_000)
         let launch2 = AttributionManager()
         await launch2.initialize()
         XCTAssertFalse(launch2.isInstall(), "second launch is no longer a first launch")
