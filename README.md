@@ -50,25 +50,94 @@ Find your API key in DATALYR under **Settings → API**. The key starts with `dk
 
 ## Quick start
 
+Start the SDK when the app launches. In a SwiftUI app:
+
 ```swift
+import SwiftUI
 import DatalyrSDK
 
-// At app launch
-let config = DatalyrConfig(apiKey: "dk_your_api_key")
-try await DatalyrSDK.shared.initialize(config: config)
+@main
+struct MyApp: App {
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .task {
+                    do {
+                        try await DatalyrSDK.shared.initialize(config: DatalyrConfig(apiKey: "dk_your_api_key"))
+                    } catch {
+                        print("DATALYR did not start: \(error)")
+                    }
+                }
+                .onOpenURL { url in
+                    Task { await DatalyrSDK.shared.handleDeepLink(url) }
+                }
+        }
+    }
+}
+```
 
-// Track an action
+In a UIKit app, call `initialize` in a `Task` in `application(_:didFinishLaunchingWithOptions:)`.
+
+Then track what people do:
+
+```swift
+// An action
 await DatalyrSDK.shared.track("signup_started", eventData: ["plan": "pro"])
 
 // Tie the install to your user after sign-in
 await DatalyrSDK.shared.identify("user_123", properties: ["email": "user@example.com"])
 
-// Record a conversion with its value
+// A conversion with its value
 await DatalyrSDK.shared.trackPurchase(value: 49.0, currency: "USD", productId: "pro_monthly")
 
 // On logout only
 await DatalyrSDK.shared.reset()
 ```
+
+Events are saved on the phone first. Without a connection they wait there and are sent later.
+
+### Links that open your app
+
+Pass every link that opens the app to `handleDeepLink`, as `onOpenURL` does above. Otherwise the click IDs and UTMs in it are lost. In a UIKit app, call it for custom links and for universal links:
+
+```swift
+import UIKit
+import DatalyrSDK
+
+class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    // The app was closed
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        let links = options.urlContexts.map(\.url) + options.userActivities.compactMap(\.webpageURL)
+        links.forEach(handle)
+    }
+
+    // The app was open: custom link
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        contexts.map(\.url).forEach(handle)
+    }
+
+    // The app was open: universal link
+    func scene(_ scene: UIScene, continue userActivity: NSUserActivity) {
+        userActivity.webpageURL.map(handle)
+    }
+
+    private func handle(_ url: URL) {
+        Task { await DatalyrSDK.shared.handleDeepLink(url) }
+    }
+}
+```
+
+### Tracking permission
+
+The SDK never shows Apple's tracking prompt by itself. To show it, add `NSUserTrackingUsageDescription` to `Info.plist`, and call this at a moment of your choice:
+
+```swift
+let status = await DatalyrSDK.shared.requestTrackingAuthorization() // 3 = allowed
+```
+
+If your app shows the prompt itself, call `await DatalyrSDK.shared.updateTrackingAuthorization()` after the person has answered. The advertising ID is read only when tracking is allowed.
+
+### Subscriptions
 
 If your app uses RevenueCat or Superwall, connect their webhooks to DATALYR for subscription revenue. Do not send that revenue with `trackPurchase()`.
 
