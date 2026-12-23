@@ -3,11 +3,12 @@ import PackageDescription
 
 let package = Package(
     name: "DatalyrSDK",
+    // iOS is the platform the SDK is for. macOS is listed so that packages using the SDK can
+    // be built and tested on a Mac (`swift build`, `swift test`). tvOS and watchOS are not:
+    // the sources use UIKit classes and frameworks that do not exist there.
     platforms: [
         .iOS(.v13),
-        .macOS(.v10_15),
-        .tvOS(.v13),
-        .watchOS(.v6)
+        .macOS(.v10_15)
     ],
     products: [
         .library(

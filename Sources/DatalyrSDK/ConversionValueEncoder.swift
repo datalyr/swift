@@ -123,6 +123,8 @@ public class ConversionValueEncoder {
 
     /// Map revenue amount to 3-bit tier (0-7)
     private func getRevenueTier(_ revenue: Double) -> Int {
+        // Below zero, infinite or not a number: a refund or a broken amount, not a big sale.
+        guard revenue >= 0, revenue.isFinite else { return 0 }
         switch revenue {
         case 0..<1: return 0      // $0-1
         case 1..<5: return 1      // $1-5
@@ -137,6 +139,7 @@ public class ConversionValueEncoder {
 
     /// Map revenue to SKAN 4.0 coarse value
     private func getCoarseValueForRevenue(_ revenue: Double) -> String {
+        guard revenue >= 0, revenue.isFinite else { return "low" }
         switch revenue {
         case 0..<10: return "low"       // $0-10 = low value
         case 10..<50: return "medium"   // $10-50 = medium value

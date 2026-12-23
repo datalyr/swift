@@ -98,7 +98,7 @@ final class AdAttributionKitBridgeGuardTests: XCTestCase {
         try await bridge.registerForAttribution()
         XCTAssertEqual(sent.values, [0, 12], "no 0/low after a higher value")
     }
-    // MARK: - C5 review fixes
+    // MARK: - Guard details
 
     func testOutOfRangeLegacyValueIsNeverSentOrStored() throws {
         guard #available(iOS 14.0, *) else { throw XCTSkip("legacy SKAdNetwork API is iOS 14+") }

@@ -1,13 +1,12 @@
 import XCTest
 @testable import DatalyrSDK
 
-/// Tests for the FULL_STACK_REVIEW_2026-06-10 iOS fixes (FSR-*). Each test names the FSR id
-/// it guards so a future regression points straight back to the finding.
-final class FullStackReviewTests: XCTestCase {
+/// Faults fixed in 2.1.7 that must not come back.
+final class FixedFaultsTests: XCTestCase {
 
-    // MARK: - FSR-1: validateEventData / sanitize must never crash on non-JSON values
+    // MARK: - validateEventData / sanitize must never crash on non-JSON values
 
-    func testFSR1_validateEventDataAcceptsDateURLUUID_noCrash() {
+    func testValidateEventDataAcceptsDateURLUUID_noCrash() {
         // These dicts would raise an uncatchable NSException inside
         // JSONSerialization.data(withJSONObject:) on the RAW dict — the host-app crash.
         // validateEventData must guard with isValidJSONObject + sanitize, returning true.
@@ -19,9 +18,12 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertTrue(validateEventData(["a": 1, "b": "two", "c": true]))
         // nil is fine.
         XCTAssertTrue(validateEventData(nil))
+        // A large cart fits; what the server would refuse does not.
+        XCTAssertTrue(validateEventData(["items": String(repeating: "x", count: 150_000)]))
+        XCTAssertFalse(validateEventData(["items": String(repeating: "x", count: 200_001)]))
     }
 
-    func testFSR1_sanitizeForJSONObjectProducesJSONSafeShape() {
+    func testSanitizeForJSONObjectProducesJSONSafeShape() {
         let date = Date(timeIntervalSince1970: 0)
         let sanitized = sanitizeForJSONObject([
             "d": date,
@@ -31,7 +33,7 @@ final class FullStackReviewTests: XCTestCase {
             "f": Float(1.5),
             "nested": ["inner": Date(timeIntervalSince1970: 0)]
         ])
-        // Result must be serializable (the whole point of FSR-1).
+        // Result must be serializable.
         XCTAssertTrue(JSONSerialization.isValidJSONObject(sanitized))
         XCTAssertEqual(sanitized["u"] as? String, "https://datalyr.com/path?x=1")
         XCTAssertEqual(sanitized["id"] as? String, "00000000-0000-0000-0000-000000000001")
@@ -40,17 +42,17 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertTrue(JSONSerialization.isValidJSONObject(sanitized["nested"] as? [String: Any] ?? [:]))
     }
 
-    func testFSR1_track_and_identify_doNotCrashWithDateValues() async {
+    func testTrack_and_identify_doNotCrashWithDateValues() async {
         // End-to-end: track() and identify() with Date/URL values must not crash. These run
         // before initialize() so they exercise the pre-init buffering path too (no network).
         await DatalyrSDK.shared.track("signup", eventData: ["signup_date": Date(), "url": URL(string: "https://x.co")!])
-        await DatalyrSDK.shared.identify("u_fsr1", properties: ["joined": Date(), "ref": URL(string: "https://x.co")!])
+        await DatalyrSDK.shared.identify("user_1", properties: ["joined": Date(), "ref": URL(string: "https://x.co")!])
         XCTAssertTrue(true, "reached here without an NSException terminating the test process")
     }
 
-    // MARK: - FSR-30: mergeWebAttribution gap-fills gbraid / wbraid / lyr
+    // MARK: - mergeWebAttribution gap-fills gbraid / wbraid / lyr
 
-    func testFSR30_mergeWebAttributionFillsGbraidWbraidLyr() async {
+    func testMergeWebAttributionFillsGbraidWbraidLyr() async {
         let mgr = AttributionManager()
         await mgr.mergeWebAttribution([
             "gbraid": "GB_123",
@@ -65,7 +67,7 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertEqual(data.gclid, "GC_000")
     }
 
-    func testFSR30_mergeWebAttributionDoesNotOverwriteExistingGbraid() async {
+    func testMergeWebAttributionDoesNotOverwriteExistingGbraid() async {
         let mgr = AttributionManager()
         // Seed existing gbraid via a first merge, then a second should NOT overwrite (gap-fill).
         await mgr.mergeWebAttribution(["gbraid": "ORIGINAL"])
@@ -73,9 +75,9 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertEqual(mgr.getAttributionData().gbraid, "ORIGINAL")
     }
 
-    // MARK: - FSR-35: oppref round-trips through Codable persistence
+    // MARK: - oppref round-trips through Codable persistence
 
-    func testFSR35_opprefRoundTripsThroughCodable() throws {
+    func testOpprefRoundTripsThroughCodable() throws {
         var attribution = AttributionData()
         attribution.fbclid = "FB"
         attribution.oppref = "OPENAI_REF"
@@ -85,13 +87,13 @@ final class FullStackReviewTests: XCTestCase {
         let encoded = try JSONEncoder().encode(attribution)
         let decoded = try JSONDecoder().decode(AttributionData.self, from: encoded)
 
-        XCTAssertEqual(decoded.oppref, "OPENAI_REF", "oppref must survive encode/decode (FSR-35)")
+        XCTAssertEqual(decoded.oppref, "OPENAI_REF", "oppref must survive encode/decode")
         XCTAssertEqual(decoded.fbclid, "FB")
         XCTAssertEqual(decoded.gbraid, "GB")
-        XCTAssertEqual(decoded.dclid, "DC", "dclid must round-trip (FSR-86)")
+        XCTAssertEqual(decoded.dclid, "DC", "dclid must round-trip")
     }
 
-    func testFSR35_fullAttributionDataRoundTripFieldForField() throws {
+    func testFullAttributionDataRoundTripFieldForField() throws {
         var a = AttributionData()
         a.lyr = "lyr1"; a.datalyr = "dl1"; a.dlTag = "tag"; a.dlCampaign = "camp"
         a.utmSource = "google"; a.utmMedium = "cpc"; a.utmCampaign = "c"; a.utmTerm = "t"; a.utmContent = "ct"
@@ -101,7 +103,7 @@ final class FullStackReviewTests: XCTestCase {
         a.attributionCapturedAt = 1234567.0
 
         let decoded = try JSONDecoder().decode(AttributionData.self, from: try JSONEncoder().encode(a))
-        // Every populated field must survive — the class of bug FSR-35 is.
+        // Every populated field must survive the round trip.
         XCTAssertEqual(decoded.oppref, "op")
         XCTAssertEqual(decoded.dclid, "dc")
         XCTAssertEqual(decoded.gbraid, "gb")
@@ -111,43 +113,43 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertEqual(decoded.msclkid, "ms")
     }
 
-    // MARK: - FSR-86: ATTRIBUTION_PARAMS whitelist matches captured fields
+    // MARK: - ATTRIBUTION_PARAMS whitelist matches captured fields
 
-    func testFSR86_dclidWhitelistedAndDeadEntriesRemoved() {
+    func testDclidWhitelistedAndDeadEntriesRemoved() {
         XCTAssertTrue(ATTRIBUTION_PARAMS.contains("dclid"), "dclid must stay whitelisted (now captured)")
         // The dropped entries had no AttributionData field and were parsed-then-discarded.
         for dead in ["irclickid", "fb_click_id", "fb_action_ids", "fb_action_types", "click_id"] {
             XCTAssertFalse(ATTRIBUTION_PARAMS.contains(dead),
-                           "\(dead) should be removed — it was whitelisted but never assigned (FSR-86)")
+                           "\(dead) should be removed — it was whitelisted but never assigned")
         }
     }
 
-    // MARK: - FSR-87: SKAN revenue tier honors Int-typed revenue
+    // MARK: - SKAN revenue tier honors Int-typed revenue
 
-    func testFSR87_encoderReadsIntRevenue() {
+    func testEncoderReadsIntRevenue() {
         let encoder = ConversionValueEncoder(template: .ecommerce)
         // Int (native) used to cast to nil via `as? Double`, losing the revenue tier.
         let intResult = encoder.encodeWithSKAN4(event: "purchase", properties: ["revenue": 50])
         let doubleResult = encoder.encodeWithSKAN4(event: "purchase", properties: ["revenue": 50.0])
         XCTAssertEqual(intResult.fineValue, doubleResult.fineValue,
-                       "Int revenue must produce the same fine value as Double (FSR-87)")
+                       "Int revenue must produce the same fine value as Double")
         // purchase rank 7 (56) + tier for $50 (5) = 61; the all-zero-tier bug gave 56.
         XCTAssertEqual(intResult.fineValue, 61)
         XCTAssertEqual(intResult.coarseValue, "high")
     }
 
-    func testFSR87_encoderReadsValueKeyAsInt() {
+    func testEncoderReadsValueKeyAsInt() {
         let encoder = ConversionValueEncoder(template: .ecommerce)
         let r = encoder.encodeWithSKAN4(event: "purchase", properties: ["value": 5])
         // $5 → tier 2; 56 | 2 = 58.
         XCTAssertEqual(r.fineValue, 58)
     }
 
-    // MARK: - FSR-7: SKAN high-water guard is monotonic and survives across calls
+    // MARK: - SKAN high-water guard is monotonic and survives across calls
 
-    func testFSR7_conversionValueGuardIsMonotonic() {
+    func testConversionValueGuardIsMonotonic() {
         // Exercise the persisted high-water GUARD only (applyHighWaterForTest), separate from
-        // the OS SKAdNetwork call which fails in the simulator. This is the FSR-7 invariant.
+        // the OS SKAdNetwork call which fails in the simulator.
         let tracker = UnifiedAttributionTracker.shared
         tracker.resetConversionState()
 
@@ -155,7 +157,7 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertTrue(tracker.applyHighWaterForTest(fineValue: 32, coarseValue: "medium", lockWindow: false),
                       "first higher value should apply")
         XCTAssertFalse(tracker.applyHighWaterForTest(fineValue: 8, coarseValue: "low", lockWindow: false),
-                       "a lower fine value must NOT downgrade the high-water (FSR-7)")
+                       "a lower fine value must NOT downgrade the high-water")
 
         // Equal fine + higher coarse applies.
         XCTAssertTrue(tracker.applyHighWaterForTest(fineValue: 32, coarseValue: "high", lockWindow: false),
@@ -175,26 +177,23 @@ final class FullStackReviewTests: XCTestCase {
         tracker.resetConversionState()
     }
 
-    // MARK: - FSR-31: 429 / 408 are retryable
+    // MARK: - 429 / 408 are retryable
 
-    func testFSR31_429And408AreRetryable() {
-        let config = HTTPClientConfig(apiKey: "k")
-        let client = DatalyrHTTPClient(endpoint: "https://example.com", config: config)
-        // shouldRetry is private; assert via the public HTTPError classification the wire test
-        // already trusts: 429/408 retryable, other 4xx not. We exercise it through a tiny mirror.
-        XCTAssertTrue(client.isRetryableStatusForTest(429))
-        XCTAssertTrue(client.isRetryableStatusForTest(408))
-        XCTAssertTrue(client.isRetryableStatusForTest(503))
-        XCTAssertFalse(client.isRetryableStatusForTest(400))
-        XCTAssertFalse(client.isRetryableStatusForTest(404))
+    func test429And408AreRetryable() {
+        func disposition(_ status: Int) -> DeliveryDisposition { DatalyrHTTPClient.disposition(forStatus: status, retryAfter: nil) }
+        XCTAssertEqual(disposition(429), .throttled(after: nil))
+        XCTAssertEqual(disposition(408), .throttled(after: nil))
+        XCTAssertEqual(disposition(503), .retry(after: nil))
+        XCTAssertEqual(disposition(400), .rejected)
+        XCTAssertEqual(disposition(404), .refused)
     }
 
-    // MARK: - FSR-84: queue init merges (does not overwrite) concurrently-enqueued events
+    // MARK: - queue init merges (does not overwrite) concurrently-enqueued events
 
-    func testFSR84_initializeQueueMergesPersistedAndLive() async {
+    func testInitializeQueueMergesPersistedAndLive() async {
         // Persist a fake backlog, then enqueue a live event BEFORE re-initializing, and assert
         // both survive (merge, not assign). Uses a fresh queue + clean keys.
-        await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
+        QueueOnDisk.clear()
         await DatalyrStorage.shared.removeValue(StorageKeys.deadLetterQueue)
 
         let persisted = [QueuedEvent(payload: EventPayload(
@@ -217,25 +216,14 @@ final class FullStackReviewTests: XCTestCase {
 
         let stats = queue.getStats()
         XCTAssertGreaterThanOrEqual(stats.queueSize, 2,
-                                    "both persisted and live events must be present after merge (FSR-84)")
+                                    "both persisted and live events must be present after merge")
         await queue.clear()
-        await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
+        QueueOnDisk.clear()
     }
 
-    // MARK: - FSR-89: updateConfig actually applies the new config
+    // MARK: - iOS normalizes event names (spaces → underscores) like RN/web
 
-    func testFSR89_updateConfigDoesNotCrashAndApplies() {
-        let httpConfig = HTTPClientConfig(apiKey: "k")
-        let client = DatalyrHTTPClient(endpoint: "https://example.com", config: httpConfig)
-        let queue = DatalyrEventQueue(httpClient: client, config: QueueConfig(flushInterval: 30), startsNetworkMonitor: false)
-        // Latent API (no callers), but must apply without crashing now that config is var.
-        queue.updateConfig(QueueConfig(maxQueueSize: 7, batchSize: 2, flushInterval: 5, maxRetryCount: 1))
-        XCTAssertTrue(true)
-    }
-
-    // MARK: - TR-20a parity: iOS normalizes event names (spaces → underscores) like RN/web
-
-    func testTR20a_normalizeEventNameSpacesToUnderscores() {
+    func testNormalizeEventNameSpacesToUnderscores() {
         // Was: iOS validateEventName REJECTED any name with a space, so track("Order Completed")
         // was silently dropped while the RN bare build recorded it. Now normalized, then valid.
         XCTAssertEqual(normalizeEventName("Order Completed"), "Order_Completed")
