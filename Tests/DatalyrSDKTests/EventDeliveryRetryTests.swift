@@ -25,6 +25,16 @@ final class IngestStub: URLProtocol {
         let box = ScriptBox(answers)
         handler = { _ in box.next() }
     }
+    /// A host that never resolves, so a request that misses the stub cannot reach a live one.
+    static let endpoint = "https://ingest.example.invalid/track"
+    static func install() {
+        reset()
+        DatalyrHTTPClient.protocolClassesForTesting = [IngestStub.self]
+    }
+    static func uninstall() {
+        DatalyrHTTPClient.protocolClassesForTesting = nil
+        reset()
+    }
     static func reset() {
         lock.withLock { _eventIds = []; _handler = { _ in .status(200) } }
     }
@@ -92,16 +102,14 @@ final class EventDeliveryRetryTests: XCTestCase {
 
     override func setUp() async throws {
         try await super.setUp()
-        IngestStub.reset()
-        DatalyrHTTPClient.protocolClassesForTesting = [IngestStub.self]
+        IngestStub.install()
         clock = Clock()
         await clearStorage()
     }
 
     override func tearDown() async throws {
         queues = [] // not destroy(): its detached persist could land in the next test's storage
-        DatalyrHTTPClient.protocolClassesForTesting = nil
-        IngestStub.reset()
+        IngestStub.uninstall()
         await clearStorage()
         try await super.tearDown()
     }
@@ -115,7 +123,7 @@ final class EventDeliveryRetryTests: XCTestCase {
     }
 
     private func makeQueue(maxQueueSize: Int = 1000, maxRetryCount: Int = QueueConfig.minTransientAttempts) async -> DatalyrEventQueue {
-        let client = DatalyrHTTPClient(endpoint: "https://ingest.example.invalid/track",
+        let client = DatalyrHTTPClient(endpoint: IngestStub.endpoint,
                                        config: HTTPClientConfig(apiKey: "dk_fake_test_key"))
         let queue = DatalyrEventQueue(httpClient: client, config: QueueConfig(
             maxQueueSize: maxQueueSize, batchSize: 10, flushInterval: 3600, maxRetryCount: maxRetryCount), startsNetworkMonitor: false)
@@ -353,7 +361,7 @@ final class EventDeliveryRetryTests: XCTestCase {
 
     func test404IsNotReportedAsAnAuthenticationFailure() async {
         IngestStub.script([.status(404), .status(401)])
-        let client = DatalyrHTTPClient(endpoint: "https://ingest.example.invalid/track",
+        let client = DatalyrHTTPClient(endpoint: IngestStub.endpoint,
                                        config: HTTPClientConfig(apiKey: "dk_fake_test_key"))
         let notFound = await client.sendEvent(payload(id: "evt_404_msg"))
         XCTAssertEqual(notFound.disposition, .refused)
@@ -523,7 +531,7 @@ final class EventDeliveryRetryTests: XCTestCase {
         await DatalyrStorage.shared.setCodableArray(StorageKeys.deadLetterQueue, value: [
             QueuedEvent(payload: payload("purchase", id: "evt_replay_order"), retryCount: 3),
         ])
-        let client = DatalyrHTTPClient(endpoint: "https://ingest.example.invalid/track",
+        let client = DatalyrHTTPClient(endpoint: IngestStub.endpoint,
                                        config: HTTPClientConfig(apiKey: "dk_fake_test_key"))
         let seen = NSLock()
         var inQueueAtHook = false

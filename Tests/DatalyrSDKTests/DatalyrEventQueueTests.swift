@@ -10,6 +10,12 @@ final class DatalyrEventQueueTests: XCTestCase {
         try await super.setUp()
         await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
         await DatalyrStorage.shared.removeValue(StorageKeys.deadLetterQueue)
+        IngestStub.install()
+    }
+
+    override func tearDown() async throws {
+        IngestStub.uninstall()
+        try await super.tearDown()
     }
 
     // MARK: - Test Helpers
@@ -33,7 +39,7 @@ final class DatalyrEventQueueTests: XCTestCase {
             apiKey: "test_api_key",
             debug: true
         )
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
         let queue = DatalyrEventQueue(httpClient: httpClient, config: QueueConfig(), startsNetworkMonitor: false)
 
         // Wait for initialization
@@ -53,7 +59,7 @@ final class DatalyrEventQueueTests: XCTestCase {
             apiKey: "test_api_key",
             debug: true
         )
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
 
         // Use offline mode to prevent immediate processing
         let queueConfig = QueueConfig(flushInterval: 60.0)
@@ -80,7 +86,7 @@ final class DatalyrEventQueueTests: XCTestCase {
             apiKey: "test_api_key",
             debug: true
         )
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
         let queue = DatalyrEventQueue(httpClient: httpClient, config: QueueConfig(), startsNetworkMonitor: false)
 
         // Wait for initialization
@@ -108,7 +114,7 @@ final class DatalyrEventQueueTests: XCTestCase {
             apiKey: "test_api_key",
             debug: true
         )
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
 
         // Create queue with small size limit
         let queueConfig = QueueConfig(maxQueueSize: 5, flushInterval: 60.0)
@@ -136,7 +142,7 @@ final class DatalyrEventQueueTests: XCTestCase {
     // not silently dropped.
     func testOverflowEvictionGoesToDeadLetter() async throws {
         let config = HTTPClientConfig(apiKey: "test_api_key", debug: true)
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
         let queue = DatalyrEventQueue(httpClient: httpClient, config: QueueConfig(maxQueueSize: 3, flushInterval: 60.0), startsNetworkMonitor: false)
         queue.setOnlineStatus(false)
         try await Task.sleep(nanoseconds: 100_000_000)
@@ -155,7 +161,7 @@ final class DatalyrEventQueueTests: XCTestCase {
     // evicted first, so the purchase never becomes the dead-lettered/dropped one.
     func testOverflowKeepsPurchaseEvictsAnalytics() async throws {
         let config = HTTPClientConfig(apiKey: "test_api_key", debug: true)
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
         let queue = DatalyrEventQueue(httpClient: httpClient, config: QueueConfig(maxQueueSize: 3, flushInterval: 60.0), startsNetworkMonitor: false)
         queue.setOnlineStatus(false)
         try await Task.sleep(nanoseconds: 100_000_000)
@@ -187,7 +193,7 @@ final class DatalyrEventQueueTests: XCTestCase {
                                                     value: [makeDeadLetterEntry("purchase", replayCount: 1)])
 
         let config = HTTPClientConfig(apiKey: "test_api_key", debug: true)
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
         let queue = DatalyrEventQueue(httpClient: httpClient, config: QueueConfig(flushInterval: 60.0), startsNetworkMonitor: false)
         queue.setOnlineStatus(false)
         await queue.waitForInitialization()
@@ -210,7 +216,7 @@ final class DatalyrEventQueueTests: XCTestCase {
         ])
 
         let config = HTTPClientConfig(apiKey: "test_api_key", debug: true)
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
         let queue = DatalyrEventQueue(httpClient: httpClient, config: QueueConfig(flushInterval: 60.0), startsNetworkMonitor: false)
         queue.setOnlineStatus(false)
         await queue.waitForInitialization()
@@ -238,7 +244,7 @@ final class DatalyrEventQueueTests: XCTestCase {
     /// The dead-letter hook (→ DatalyrSDKDelegate.datalyrDidFailToSendEvent) fires on eviction.
     func testOnDeadLetterHookFiresOnEviction() async throws {
         let config = HTTPClientConfig(apiKey: "test_api_key", debug: true)
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
         let queue = DatalyrEventQueue(httpClient: httpClient, config: QueueConfig(maxQueueSize: 2, flushInterval: 60.0), startsNetworkMonitor: false)
         queue.setOnlineStatus(false)
         try await Task.sleep(nanoseconds: 100_000_000)
@@ -266,7 +272,7 @@ final class DatalyrEventQueueTests: XCTestCase {
             apiKey: "test_api_key",
             debug: true
         )
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
 
         let queueConfig = QueueConfig(flushInterval: 60.0)
         let queue = DatalyrEventQueue(httpClient: httpClient, config: queueConfig, startsNetworkMonitor: false)
@@ -300,7 +306,7 @@ final class DatalyrEventQueueTests: XCTestCase {
             apiKey: "test_api_key",
             debug: true
         )
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
 
         let queueConfig = QueueConfig(maxQueueSize: 100, flushInterval: 60.0)
         let queue = DatalyrEventQueue(httpClient: httpClient, config: queueConfig, startsNetworkMonitor: false)
@@ -333,7 +339,7 @@ final class DatalyrEventQueueTests: XCTestCase {
             apiKey: "test_api_key",
             debug: true
         )
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
         let queue = DatalyrEventQueue(httpClient: httpClient, config: QueueConfig(), startsNetworkMonitor: false)
 
         // Wait for initialization
@@ -360,7 +366,7 @@ final class DatalyrEventQueueTests: XCTestCase {
             apiKey: "test_api_key",
             debug: false
         )
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
 
         let queueConfig = QueueConfig(maxQueueSize: 1000, flushInterval: 60.0)
         let queue = DatalyrEventQueue(httpClient: httpClient, config: queueConfig, startsNetworkMonitor: false)

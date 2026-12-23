@@ -4,6 +4,16 @@ import XCTest
 /// Tests for thread safety of SDK components
 final class ThreadSafetyTests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        IngestStub.install()
+    }
+
+    override func tearDown() {
+        IngestStub.uninstall()
+        super.tearDown()
+    }
+
     // MARK: - HTTP Client Rate Limiter Tests
 
     func testRateLimiterConcurrentAccess() async throws {
@@ -11,7 +21,7 @@ final class ThreadSafetyTests: XCTestCase {
             apiKey: "test_api_key",
             debug: false
         )
-        let client = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let client = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
 
         // Hammer the rate limiter from multiple concurrent tasks
         await withTaskGroup(of: Void.self) { group in
@@ -79,7 +89,7 @@ final class ThreadSafetyTests: XCTestCase {
             apiKey: "test_api_key",
             debug: false
         )
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
 
         let queueConfig = QueueConfig(maxQueueSize: 100, flushInterval: 60.0)
         let queue = DatalyrEventQueue(httpClient: httpClient, config: queueConfig, startsNetworkMonitor: false)
@@ -132,7 +142,7 @@ final class ThreadSafetyTests: XCTestCase {
             apiKey: "test_api_key",
             debug: false
         )
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
 
         let queueConfig = QueueConfig(flushInterval: 60.0)
         let queue = DatalyrEventQueue(httpClient: httpClient, config: queueConfig, startsNetworkMonitor: false)
@@ -265,7 +275,7 @@ final class ThreadSafetyTests: XCTestCase {
             apiKey: "test_api_key",
             debug: false
         )
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
 
         let queueConfig = QueueConfig(maxQueueSize: 500, flushInterval: 60.0)
         let queue = DatalyrEventQueue(httpClient: httpClient, config: queueConfig, startsNetworkMonitor: false)
@@ -312,7 +322,7 @@ final class ThreadSafetyTests: XCTestCase {
             apiKey: "test_api_key",
             debug: false
         )
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
 
         let queue = DatalyrEventQueue(httpClient: httpClient, config: QueueConfig(), startsNetworkMonitor: false)
 
@@ -341,7 +351,7 @@ final class ThreadSafetyTests: XCTestCase {
             apiKey: "test_api_key",
             debug: false
         )
-        let httpClient = DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        let httpClient = DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
 
         let queue = DatalyrEventQueue(httpClient: httpClient, config: QueueConfig(), startsNetworkMonitor: false)
 

@@ -3,6 +3,16 @@ import XCTest
 
 final class DatalyrHTTPClientTests: XCTestCase {
 
+    override func setUp() {
+        super.setUp()
+        IngestStub.install()
+    }
+
+    override func tearDown() {
+        IngestStub.uninstall()
+        super.tearDown()
+    }
+
     // MARK: - Test Helpers
 
     private func createTestPayload(eventName: String = "test_event") -> EventPayload {
@@ -23,7 +33,7 @@ final class DatalyrHTTPClientTests: XCTestCase {
             useServerTracking: true,
             debug: debug
         )
-        return DatalyrHTTPClient(endpoint: "https://api.datalyr.com", config: config)
+        return DatalyrHTTPClient(endpoint: IngestStub.endpoint, config: config)
     }
 
     // MARK: - Server-track wire-contract (the default useServerTracking=true path)
