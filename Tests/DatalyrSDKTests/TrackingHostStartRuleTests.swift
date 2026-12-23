@@ -103,6 +103,7 @@ final class TrackingHostStartRuleTests: XCTestCase {
         try await super.setUp()
         RouteStub.reset()
         DatalyrHTTPClient.protocolClassesForTesting = [RouteStub.self]
+        DatalyrHTTPClient.normalEndpointForTesting = Self.normalEndpoint
         savedSignals = DatalyrSDK.installSignalsProvider
         let now = Date()
         DatalyrSDK.installSignalsProvider = {
@@ -115,6 +116,7 @@ final class TrackingHostStartRuleTests: XCTestCase {
 
     override func tearDown() async throws {
         DatalyrHTTPClient.protocolClassesForTesting = nil
+        DatalyrHTTPClient.normalEndpointForTesting = nil
         DatalyrSDK.installSignalsProvider = savedSignals
         TrackingStatusAtStart.overrideForTesting = nil
         PlatformIntegrationManager.liveStatusForTesting = nil
@@ -291,7 +293,42 @@ final class TrackingHostStartRuleTests: XCTestCase {
         XCTAssertEqual(client.endpointFor(payload(.real)), "https://legacy.example.invalid/track")
     }
 
+    /// An app's own endpoint (a proxy, a test server) with the default settings gets every
+    /// event, with the id while tracking is allowed and without it when it is not.
+    func testOwnEndpointGetsEveryEvent() async {
+        DatalyrHTTPClient.normalEndpointForTesting = nil // so the stub counts as the app's own host
+        for (now, id) in [(UInt(3), Self.idfa), (UInt(2), nil)] {
+            RouteStub.reset()
+            let response = await client(start: 3, now: now).sendEvent(payload(.real))
+            XCTAssertTrue(response.success)
+            XCTAssertEqual(RouteStub.requests.map(\.host), [RouteStub.normalHost])
+            XCTAssertEqual(RouteStub.requests.first?.properties["idfa"] as? String, id)
+        }
+    }
+
     // MARK: - Second line of defence: fallback and cool-down
+
+    /// An event both hosts refuse says nothing about the tracking host: the next one still
+    /// goes there.
+    func testAnEventBothHostsRefuseStartsNoCoolDown() async {
+        let client = fallbackClient(clock: Box<TimeInterval>(1_800_000_000))
+        RouteStub.handler = { _, _ in .status(413) }
+        _ = await client.sendEvent(payload(.real, eventId: "evt_refused"))
+        RouteStub.handler = { _, _ in .status(200) }
+        _ = await client.sendEvent(payload(.real, eventId: "evt_purchase"))
+        XCTAssertEqual(RouteStub.requests.map(\.host), [RouteStub.trackingHost, RouteStub.normalHost, RouteStub.trackingHost])
+    }
+
+    /// A clock set back a day must not make the 10 minutes last a day.
+    func testCoolDownEndsWhenTheClockIsMovedBack() async {
+        let clock = Box<TimeInterval>(1_800_000_000)
+        let client = fallbackClient(clock: clock)
+        RouteStub.handler = { host, _ in .status(host == RouteStub.trackingHost ? 503 : 200) }
+        _ = await client.sendEvent(payload(.real, eventId: "evt_1"))
+        clock.value -= 24 * 60 * 60
+        _ = await client.sendEvent(payload(.real, eventId: "evt_2"))
+        XCTAssertEqual(RouteStub.requests.map(\.host), [RouteStub.trackingHost, RouteStub.normalHost, RouteStub.trackingHost, RouteStub.normalHost])
+    }
 
     private func fallbackClient(clock: Box<TimeInterval>) -> DatalyrHTTPClient {
         let client = self.client(start: 3, now: 3)

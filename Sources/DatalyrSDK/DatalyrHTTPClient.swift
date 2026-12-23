@@ -186,10 +186,11 @@ internal class DatalyrHTTPClient {
         }
         await waitForRateLimitSlot()
         let answer = await perform(fallback.request, on: noWaitSession, payload: payload)
-        if answer.response.statusCode != 0 {
-            // The normal host answered at once while the tracking host did not: skip the
+        if answer.response.success {
+            // The normal host took the event and the tracking host did not: skip the
             // tracking host for a while instead of failing every event there first. Offline
             // (or a reconnect) never gets here: the fallback does not wait for the network.
+            // Nor does an event both hosts refuse: that says nothing about the tracking host.
             startTrackingHostCoolDown()
         }
         return answer.response
@@ -348,6 +349,18 @@ internal class DatalyrHTTPClient {
     /// else goes to the normal host, which is never blocked.
     static let trackingEndpoint = "https://tracking.datalyr.com/track"
 
+    static let normalEndpoint = "https://ingest.datalyr.com/track"
+    /// Test support: the stub that stands in for the normal host.
+    static var normalEndpointForTesting: String?
+
+    /// Whether `endpoint` is DATALYR's own. An app that set its own endpoint (a proxy, a test
+    /// server) gets every event there, with the id while tracking is allowed.
+    static func isDatalyrEndpoint(_ endpoint: String) -> Bool {
+        endpoint.isEmpty || endpoint == (normalEndpointForTesting ?? normalEndpoint)
+    }
+
+    private var sendsToDatalyr: Bool { Self.isDatalyrEndpoint(endpoint) }
+
     /// The all-zero IDFA iOS returns when tracking is not available. Not an identifier.
     static let zeroIDFA = "00000000-0000-0000-0000-000000000000"
 
@@ -376,7 +389,7 @@ internal class DatalyrHTTPClient {
     private func startTrackingHostCoolDown() {
         let current = now()
         routeLock.withLock {
-            if current >= _trackingHostAvoidedUntil {
+            if current >= _trackingHostAvoidedUntil || _trackingHostAvoidedUntil - current > Self.trackingHostCoolDown {
                 _trackingHostAvoidedUntil = current + Self.trackingHostCoolDown
             }
         }
@@ -392,10 +405,13 @@ internal class DatalyrHTTPClient {
 
     /// Whether `payload` goes to the tracking host, with these statuses.
     func usesTrackingHost(_ payload: EventPayload, liveAttStatus: UInt, avoidTrackingHost: Bool = false) -> Bool {
-        guard config.useServerTracking, !avoidTrackingHost, liveAttStatus == 3,
+        guard config.useServerTracking, sendsToDatalyr, !avoidTrackingHost, liveAttStatus == 3,
               DatalyrHTTPClient.carriesIDFA(payload) else { return false }
         guard attStatusAtProcessStartProvider() == 3 else { return false }
-        return now() >= trackingHostAvoidedUntil
+        let current = now()
+        // Further away than a skip can last: the clock was moved back since.
+        let until = trackingHostAvoidedUntil
+        return current >= until || until - current > Self.trackingHostCoolDown
     }
 
     func endpointFor(_ payload: EventPayload) -> String {
@@ -478,7 +494,7 @@ internal class DatalyrHTTPClient {
             // off). While it is authorized, an event that is not sent to the tracking host
             // (allowed during this launch, or the tracking host failed) loses only the id.
             if !viaTrackingHost, var properties = serverPayload["properties"] as? [String: Any],
-               attStatus != 3 || DatalyrHTTPClient.hasTrackingOnlyFields(properties) {
+               attStatus != 3 || (sendsToDatalyr && DatalyrHTTPClient.hasTrackingOnlyFields(properties)) {
                 DatalyrHTTPClient.removeTrackingOnlyFields(from: &properties, liveAttStatus: attStatus)
                 serverPayload["properties"] = properties
             }

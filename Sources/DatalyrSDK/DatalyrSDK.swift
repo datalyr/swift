@@ -1715,6 +1715,7 @@ public class DatalyrSDK {
     /// id, made once per grant.
     private func noteIdWithheldIfAllowedDuringThisLaunch(status: UInt) {
         guard status == 3, config?.useServerTracking != false,
+              DatalyrHTTPClient.isDatalyrEndpoint(config?.endpoint ?? ""),
               TrackingStatusAtStart.value() != 3 else { return }
         let alreadyNoted: Bool = preInitLock.withLock {
             defer { idWithheldNoted = true }
