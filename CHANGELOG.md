@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### Changed
+- `Package.swift` no longer lists tvOS and watchOS. The SDK never compiled there. iOS 13 and macOS 10.15 (for building and testing packages on a Mac) stay. iOS apps are not affected.
+
 ## [2.4.0] - 2026-12-16
 
 Minor version. Every new option is off by default: with no config change the SDK behaves as 2.3.0.
