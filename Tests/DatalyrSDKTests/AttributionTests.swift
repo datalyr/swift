@@ -289,7 +289,7 @@ final class AttributionTests: XCTestCase {
         }
     }
 
-    // MARK: - TR-17: handleDeepLink returns the extracted params (so a $deep_link event fires)
+    // MARK: - handleDeepLink returns the extracted params (so a $deep_link event fires)
 
     func testTR17_handleDeepLinkReturnsExtractedClickIdsAndLyr() async {
         let mgr = AttributionManager()

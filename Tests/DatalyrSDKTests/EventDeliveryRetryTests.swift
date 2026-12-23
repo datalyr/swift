@@ -71,7 +71,7 @@ final class IngestStub: URLProtocol {
     override func stopLoading() {}
 }
 
-/// FX-047 piece 1 (iOS): events are kept on 5xx, 503, 429, timeouts and network errors and
+/// events are kept on 5xx, 503, 429, timeouts and network errors and
 /// retried with backoff and the same event id; only a final 4xx drops them; Retry-After is
 /// honoured; the dead-letter cap is tested and what it drops is counted.
 ///
@@ -269,7 +269,7 @@ final class EventDeliveryRetryTests: XCTestCase {
         XCTAssertEqual(queue.getStats().queueSize, 5)
     }
 
-    /// FX-047 "done means": a 2-minute 5xx outage loses nothing, and nothing is sent twice
+    /// a 2-minute 5xx outage loses nothing, and nothing is sent twice
     /// after it was stored.
     func testTwoMinuteOutageLosesNothing() async {
         let clock = self.clock

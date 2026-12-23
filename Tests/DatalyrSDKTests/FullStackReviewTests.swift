@@ -5,7 +5,7 @@ import XCTest
 /// it guards so a future regression points straight back to the finding.
 final class FullStackReviewTests: XCTestCase {
 
-    // MARK: - FSR-1: validateEventData / sanitize must never crash on non-JSON values
+    // MARK: - validateEventData / sanitize must never crash on non-JSON values
 
     func testFSR1_validateEventDataAcceptsDateURLUUID_noCrash() {
         // These dicts would raise an uncatchable NSException inside
@@ -34,7 +34,7 @@ final class FullStackReviewTests: XCTestCase {
             "f": Float(1.5),
             "nested": ["inner": Date(timeIntervalSince1970: 0)]
         ])
-        // Result must be serializable (the whole point of FSR-1).
+        // Result must be serializable.
         XCTAssertTrue(JSONSerialization.isValidJSONObject(sanitized))
         XCTAssertEqual(sanitized["u"] as? String, "https://datalyr.com/path?x=1")
         XCTAssertEqual(sanitized["id"] as? String, "00000000-0000-0000-0000-000000000001")
@@ -51,7 +51,7 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertTrue(true, "reached here without an NSException terminating the test process")
     }
 
-    // MARK: - FSR-30: mergeWebAttribution gap-fills gbraid / wbraid / lyr
+    // MARK: - mergeWebAttribution gap-fills gbraid / wbraid / lyr
 
     func testFSR30_mergeWebAttributionFillsGbraidWbraidLyr() async {
         let mgr = AttributionManager()
@@ -76,7 +76,7 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertEqual(mgr.getAttributionData().gbraid, "ORIGINAL")
     }
 
-    // MARK: - FSR-35: oppref round-trips through Codable persistence
+    // MARK: - oppref round-trips through Codable persistence
 
     func testFSR35_opprefRoundTripsThroughCodable() throws {
         var attribution = AttributionData()
@@ -88,10 +88,10 @@ final class FullStackReviewTests: XCTestCase {
         let encoded = try JSONEncoder().encode(attribution)
         let decoded = try JSONDecoder().decode(AttributionData.self, from: encoded)
 
-        XCTAssertEqual(decoded.oppref, "OPENAI_REF", "oppref must survive encode/decode (FSR-35)")
+        XCTAssertEqual(decoded.oppref, "OPENAI_REF", "oppref must survive encode/decode")
         XCTAssertEqual(decoded.fbclid, "FB")
         XCTAssertEqual(decoded.gbraid, "GB")
-        XCTAssertEqual(decoded.dclid, "DC", "dclid must round-trip (FSR-86)")
+        XCTAssertEqual(decoded.dclid, "DC", "dclid must round-trip")
     }
 
     func testFSR35_fullAttributionDataRoundTripFieldForField() throws {
@@ -104,7 +104,7 @@ final class FullStackReviewTests: XCTestCase {
         a.attributionCapturedAt = 1234567.0
 
         let decoded = try JSONDecoder().decode(AttributionData.self, from: try JSONEncoder().encode(a))
-        // Every populated field must survive — the class of bug FSR-35 is.
+        // Every populated field must survive the round trip.
         XCTAssertEqual(decoded.oppref, "op")
         XCTAssertEqual(decoded.dclid, "dc")
         XCTAssertEqual(decoded.gbraid, "gb")
@@ -114,18 +114,18 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertEqual(decoded.msclkid, "ms")
     }
 
-    // MARK: - FSR-86: ATTRIBUTION_PARAMS whitelist matches captured fields
+    // MARK: - ATTRIBUTION_PARAMS whitelist matches captured fields
 
     func testFSR86_dclidWhitelistedAndDeadEntriesRemoved() {
         XCTAssertTrue(ATTRIBUTION_PARAMS.contains("dclid"), "dclid must stay whitelisted (now captured)")
         // The dropped entries had no AttributionData field and were parsed-then-discarded.
         for dead in ["irclickid", "fb_click_id", "fb_action_ids", "fb_action_types", "click_id"] {
             XCTAssertFalse(ATTRIBUTION_PARAMS.contains(dead),
-                           "\(dead) should be removed — it was whitelisted but never assigned (FSR-86)")
+                           "\(dead) should be removed — it was whitelisted but never assigned")
         }
     }
 
-    // MARK: - FSR-87: SKAN revenue tier honors Int-typed revenue
+    // MARK: - SKAN revenue tier honors Int-typed revenue
 
     func testFSR87_encoderReadsIntRevenue() {
         let encoder = ConversionValueEncoder(template: .ecommerce)
@@ -133,7 +133,7 @@ final class FullStackReviewTests: XCTestCase {
         let intResult = encoder.encodeWithSKAN4(event: "purchase", properties: ["revenue": 50])
         let doubleResult = encoder.encodeWithSKAN4(event: "purchase", properties: ["revenue": 50.0])
         XCTAssertEqual(intResult.fineValue, doubleResult.fineValue,
-                       "Int revenue must produce the same fine value as Double (FSR-87)")
+                       "Int revenue must produce the same fine value as Double")
         // purchase rank 7 (56) + tier for $50 (5) = 61; the all-zero-tier bug gave 56.
         XCTAssertEqual(intResult.fineValue, 61)
         XCTAssertEqual(intResult.coarseValue, "high")
@@ -146,11 +146,11 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertEqual(r.fineValue, 58)
     }
 
-    // MARK: - FSR-7: SKAN high-water guard is monotonic and survives across calls
+    // MARK: - SKAN high-water guard is monotonic and survives across calls
 
     func testFSR7_conversionValueGuardIsMonotonic() {
         // Exercise the persisted high-water GUARD only (applyHighWaterForTest), separate from
-        // the OS SKAdNetwork call which fails in the simulator. This is the FSR-7 invariant.
+        // the OS SKAdNetwork call which fails in the simulator.
         let tracker = UnifiedAttributionTracker.shared
         tracker.resetConversionState()
 
@@ -158,7 +158,7 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertTrue(tracker.applyHighWaterForTest(fineValue: 32, coarseValue: "medium", lockWindow: false),
                       "first higher value should apply")
         XCTAssertFalse(tracker.applyHighWaterForTest(fineValue: 8, coarseValue: "low", lockWindow: false),
-                       "a lower fine value must NOT downgrade the high-water (FSR-7)")
+                       "a lower fine value must NOT downgrade the high-water")
 
         // Equal fine + higher coarse applies.
         XCTAssertTrue(tracker.applyHighWaterForTest(fineValue: 32, coarseValue: "high", lockWindow: false),
@@ -178,7 +178,7 @@ final class FullStackReviewTests: XCTestCase {
         tracker.resetConversionState()
     }
 
-    // MARK: - FSR-31: 429 / 408 are retryable
+    // MARK: - 429 / 408 are retryable
 
     func testFSR31_429And408AreRetryable() {
         func disposition(_ status: Int) -> DeliveryDisposition { DatalyrHTTPClient.disposition(forStatus: status, retryAfter: nil) }
@@ -189,7 +189,7 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertEqual(disposition(404), .refused)
     }
 
-    // MARK: - FSR-84: queue init merges (does not overwrite) concurrently-enqueued events
+    // MARK: - queue init merges (does not overwrite) concurrently-enqueued events
 
     func testFSR84_initializeQueueMergesPersistedAndLive() async {
         // Persist a fake backlog, then enqueue a live event BEFORE re-initializing, and assert
@@ -217,12 +217,12 @@ final class FullStackReviewTests: XCTestCase {
 
         let stats = queue.getStats()
         XCTAssertGreaterThanOrEqual(stats.queueSize, 2,
-                                    "both persisted and live events must be present after merge (FSR-84)")
+                                    "both persisted and live events must be present after merge")
         await queue.clear()
         QueueOnDisk.clear()
     }
 
-    // MARK: - TR-20a parity: iOS normalizes event names (spaces → underscores) like RN/web
+    // MARK: - iOS normalizes event names (spaces → underscores) like RN/web
 
     func testTR20a_normalizeEventNameSpacesToUnderscores() {
         // Was: iOS validateEventName REJECTED any name with a space, so track("Order Completed")

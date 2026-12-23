@@ -94,7 +94,7 @@ internal class DatalyrEventQueue {
     /// Longest wait between attempts.
     static let maxBackoff: TimeInterval = 300
     /// How long an event refused with 401, 403 or 404 is kept and retried (a revoked key
-    /// being fixed, or a 404 from an edge misroute: ingest itself never answers 404).
+    /// being fixed, or a 404 from a misroute: the server itself never answers 404).
     static let refusalWindow: TimeInterval = 600
     /// Dead-letter store capacity.
     static let maxDeadLetter = 100
@@ -216,7 +216,7 @@ internal class DatalyrEventQueue {
     /// on the canonical revenue event names or any value/revenue-bearing eventData.
     private static func isCriticalEvent(_ event: QueuedEvent) -> Bool {
         let name = event.payload.eventName.lowercased()
-        // Track-3 review P2: `app_install` carries no value/revenue key, so it was classified
+        // `app_install` carries no value/revenue key, so it was classified
         // NON-critical and could be evicted from a large first-launch offline backlog (then
         // pushed out of deadLetter's suffix(100)) — permanently losing install attribution, the
         // exact loss the overflow guard targets. Protect the install family alongside revenue events.
@@ -331,7 +331,7 @@ internal class DatalyrEventQueue {
     
     // MARK: - Private Methods
 
-    /// Dead-letter replay bounds (kept in lockstep with the RN SDK's event-queue.ts).
+    /// Dead-letter replay bounds (the same as in the React Native SDK).
     static let maxDeadLetterReplays = 3
     static let maxDeadLetterAge: TimeInterval = 7 * 24 * 60 * 60
 
@@ -359,7 +359,7 @@ internal class DatalyrEventQueue {
         // maxDeadLetterAge are dropped for good — a permanently-rejected payload (400/413)
         // would otherwise loop through dead-letter → replay → dead-letter on every launch.
         //
-        // Order (review): the replayed events are saved in the queue FIRST and only
+        // Order: the replayed events are saved in the queue FIRST and only
         // then removed from the dead-letter store, so a kill in between leaves them in both
         // places (sent once more, deduplicated by event id on the server), never in neither.
         let dead = ledger.deadLetterEntries()

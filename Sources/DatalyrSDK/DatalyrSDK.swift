@@ -174,7 +174,7 @@ public class DatalyrSDK {
         // Store configuration
         self.config = config
 
-        // DEP-01: warn about options that are accepted and then ignored.
+        // Warn about options that are accepted and then ignored.
         //
         // Deprecating the stored properties does NOT warn a caller who passes them
         // to the initializer — Swift only warns on property *access* — so a
@@ -513,9 +513,7 @@ public class DatalyrSDK {
         // "When false, all screen events are suppressed" (DatalyrTypes.swift). It was
         // only ever consulted by AutoEventsManager.recordScreenView, so setting it
         // false lost the session enrichment while still shipping every pageview —
-        // the opposite of what the flag says. Blast radius of honouring it: zero
-        // today; the iOS SDK emitted 0 `pageview` events in production over 30 days
-        // (measured 2026-07-25).
+        // the opposite of what the flag says.
         if let autoConfig = config?.autoEventConfig, autoConfig.trackScreenViews == false {
             debugLog("screen() suppressed — autoEventConfig.trackScreenViews is false")
             return
@@ -720,7 +718,7 @@ public class DatalyrSDK {
         }
     }
 
-    /// DEP-01: one-time warning for config options that are stored but never read.
+    /// One-time warning for config options that are stored but never read.
     ///
     /// Fires only when the caller set a NON-default value — an app that never
     /// touched these stays silent. Emitted via `misuseLog` (prints even with debug
@@ -758,8 +756,8 @@ public class DatalyrSDK {
         // Web→app attribution is a one-time, install-time fact: a user either had a
         // web touch before installing or didn't, and that doesn't change. So resolve
         // it AT MOST ONCE per email per install. Without this, every identify(email)
-        // — which apps call on each session/launch — fires a fresh /attribution/lookup
-        // (measured: ~100k/day from a single app, 99.7% misses). Skip if already done.
+        // — which apps call on each session/launch — would send a new
+        // lookup, and nearly all of them find nothing. Skip if already done.
         let emailHash = Self.sha256Hex(email)
         if await webAttributionAlreadyChecked(emailHash) {
             debugLog("Web attribution already checked this install for this email; skipping lookup")
@@ -879,10 +877,8 @@ public class DatalyrSDK {
             if let gbraid = attribution["gbraid"] { mergedData["gbraid"] = gbraid }
             if let wbraid = attribution["wbraid"] { mergedData["wbraid"] = wbraid }
             for (key, value) in webMatchEventIds(attribution) { mergedData[key] = value }
-            // Emit BOTH `_fbp`/`_fbc` (the Meta cookie names the attribution MV +
-            // postback actually extract — JSONExtractString(event_data,'_fbp')) AND the
-            // bare keys. Previously only `fbp`/`fbc` were sent, which no reader extracts,
-            // so the recovered web touch contributed no fbp/fbc to Meta CAPI (lower EMQ).
+            // Both `_fbp`/`_fbc` (the Meta cookie names, which the server reads) and the
+            // bare keys.
             if let fbp = attribution["_fbp"] ?? attribution["fbp"] {
                 mergedData["_fbp"] = fbp
                 mergedData["fbp"] = fbp
@@ -901,8 +897,8 @@ public class DatalyrSDK {
             if let timestamp = attribution["timestamp"] { mergedData["web_timestamp"] = timestamp }
 
             // Canonical web→app bridge event — email and IP paths both fire
-            // $web_attribution_matched, distinguished by match_method, so server
-            // bridges (Meta CAPI recovery, lyr) and dashboards see one event name.
+            // $web_attribution_matched, distinguished by match_method, so there is
+            // one event name to look for.
             // (Previously this path fired $web_attribution_merged, which no reader
             // consumed — email-only matches never bridged webhook conversions.)
             //
@@ -931,7 +927,7 @@ public class DatalyrSDK {
 
     /// Whether a web-attribution `visitor_id` is this install's own id reflected back.
     /// The server keys SDK events on `anonymousId` (sent as `anonymousId` and
-    /// `anonymous_id`; ingest writes visitor_id = anonymousId) — `visitorId` is never
+    /// `anonymous_id`) — `visitorId` is never
     /// sent, so comparing only against it (≤ 2.1.18) never caught a self-match.
     /// `visitorId` is still checked for safety.
     private func isOwnVisitorId(_ id: String) -> Bool {
@@ -1089,7 +1085,7 @@ public class DatalyrSDK {
 
             // A parsed 200 is the server's definitive answer, matched or not — except
             // `att_not_authorized` (no answer until ATT is allowed) and a fresh
-            // `no_candidates` (possible ingest lag). See DeferredLookup.disposition.
+            // `no_candidates` (the click may not have arrived yet). See DeferredLookup.disposition.
             // Not `await`: installAgeMinutes() is a plain synchronous read of a
             // stored Date. Marking it await compiled and behaved identically but
             // warned, and `pod trunk push` fails validation on warnings.
@@ -1263,7 +1259,7 @@ public class DatalyrSDK {
             var matchStats: EventData = [:]
             // Subscripting an absent key yields Optional.none, and boxing THAT as `Any`
             // produces a non-nil `Any` wrapping nil — it would sail past an is-NSNull
-            // filter and ship `<null>` to ingest. Bind each one instead.
+            // filter and send `<null>`. Bind each one instead.
             if let v = attribution["match_candidates"] { matchStats["match_candidates"] = v }
             if let v = attribution["match_score"] { matchStats["match_score"] = v }
             if let v = attribution["match_confidence"] { matchStats["match_confidence"] = v }
@@ -1309,11 +1305,9 @@ public class DatalyrSDK {
     ///
     /// `$attribution_match` is deliberately separate from `$web_attribution_matched`:
     /// the latter is the BRIDGE event that downstream readers consume to thread web
-    /// attribution onto mobile conversions (ingest's lyr bridge follows it, and
-    /// api/core/identity.js resolves Meta CAPI recovery through it), so it must keep
-    /// firing only when there is a real match to thread. This one is pure telemetry —
-    /// it fires on every definitive attempt, which is what turns "we matched 40
-    /// installs" into "we matched 40 of 300, and 180 of the misses were no_candidates".
+    /// attribution onto mobile conversions, so it must keep firing only when there is a real
+    /// match. This one is a report: it is sent for every definitive attempt, so the share
+    /// of matched installs can be measured.
     private func trackAttributionMatchOutcome(
         matched: Bool,
         reason: String,
@@ -1373,22 +1367,15 @@ public class DatalyrSDK {
             return
         }
 
-        // default previousId to the id the SERVER actually keys anonymous events on.
-        // Anonymous iOS events are written with visitor_id/anonymous_id = anonymousId (ingest
-        // index.js:2318-2320); the alias link builder keys the visitor_user_links row on
-        // anonymous_id = previousId (user-properties-updater.js:434-440). visitorId never lands
-        // in those columns, so the old `?? visitorId` default produced a link matching ZERO
-        // pre-alias anonymous events. Use anonymousId so an alias-first integration resolves.
+        // Default previousId to the id the server knows anonymous events by: anonymousId.
+        // visitorId is never sent, so an alias to it would match no earlier event.
         let previousUserId = previousId ?? current.id ?? anonymousId
         
         debugLog("Creating alias: \(newUserId) for \(previousUserId)")
         
-        // Track $alias for identity resolution. The ingest link builder
-        // (buildIdentifyAliasLinks) matches ONLY the event name `$alias` and reads
-        // camelCase `previousId`/`userId` from event_data — iOS was sending the name
-        // `alias` (no `$`) with snake_case keys, so NO visitor_user_link was ever
-        // written for an alias (alias-based identity merges were silently dropped).
-        // Emit the canonical name + both casings + anonymous_id. (Matches Node/RN.)
+        // Track $alias for identity resolution. The server matches the event
+        // name `$alias` with camelCase `previousId`/`userId`; both casings and anonymous_id
+        // are sent, as in the Node and React Native SDKs.
         // Built under the lock, enqueued after it (see prepareEvent).
         let aliasPayload = await prepareEvent("$alias", eventData: [
             "userId": newUserId,
@@ -1433,7 +1420,7 @@ public class DatalyrSDK {
     }
 
     /// emit a `$deep_link` event carrying the deep link's click-ids + lyr so a
-    /// post-install re-engagement ad-click reaches Datalyr ingest (server attribution / CAPI),
+    /// post-install re-engagement ad-click reaches DATALYR,
     /// not just the local attribution store + Superwall/RevenueCat client attributes. No-op
     /// when the URL carried nothing attributable.
     private func fireDeepLinkEvent(_ params: [String: String]) async {
@@ -1477,12 +1464,9 @@ public class DatalyrSDK {
         sessionId = await refreshSessionId()
         autoEventsManager?.updateSessionId(sessionId)  // keep auto-events session in lockstep
 
-        // the anonymousId (rotated above) is regenerated too. It — not visitorId — is the SERVER's visitor
-        // key: ingest writes visitor_id = anonymousId||distinctId (index.js:2320) and $identify
-        // links anonymous_id = anonymousId (index.js:2534). Leaving it intact across
-        // logout→reset→login-as-B re-linked B's $identify to the SAME anon id already linked to
-        // A, merging two users' identities/attribution server-side. Rotating visitorId alone was
-        // cosmetic. (Mirrors Segment/Mixpanel reset + the Node SDK.)
+        // The anonymousId is regenerated too (above): it, not visitorId, is the id the server
+        // knows this install by. Left as it is, the next user to sign in would be joined with
+        // the one who signed out.
 
         // Clear stored user data
         await DatalyrStorage.shared.removeValue(StorageKeys.userId)
@@ -1744,7 +1728,7 @@ public class DatalyrSDK {
 
     /// Re-run after tracking became authorized — ONLY when the server's last answer was
     /// `att_not_authorized`. Workspaces that match without ATT never send that answer, so for
-    /// them a grant changes nothing (a `no_candidates` kept open for the ingest-lag retry, or
+    /// them a grant changes nothing (a `no_candidates` kept open for a click that arrives late, or
     /// a failed request, waits for the next launch exactly as in 2.1.17).
     internal func rerunDeferredLookupAfterATTGrant() async {
         guard initializedLocked, config?.enableAttribution == true, let manager = attributionManager else { return }
@@ -2089,7 +2073,7 @@ public class DatalyrSDK {
         // reserves the `$` namespace for its own attribute vocabulary and strips
         // unknown `$` keys, so the old `$datalyrId` never reached the webhook
         // and killed the deterministic visitor-id match. The server reads
-        // `datalyr_id` (webhooks/platforms/revenuecat.js).
+        // `datalyr_id`.
         set("datalyr_id", anonymousId.isEmpty ? nil : anonymousId) // the wire/visitor_id id, NOT visitorId (never sent)
 
         // Reserved attributes ($ prefix)
@@ -2546,9 +2530,7 @@ public class DatalyrSDK {
 
         // ISO-3166-1 alpha-2 country derived from the device locale. For users
         // who skip a web prelander entirely (no web→app bridge to inherit geo
-        // from), this is the only zero-config country signal — meta.js
-        // USER_DATA_PATHS.country picks up top-level `country` as its first
-        // match key and hashes for CAPI. Prefer Locale.region.identifier
+        // from), this is the only zero-config country signal. Prefer Locale.region.identifier
         // (iOS 16+ canonical API); fall back to parsing Locale.current.identifier
         // ("en_US" → "US") for older OS versions.
         if let country = currentCountryCode() {
@@ -2556,10 +2538,8 @@ public class DatalyrSDK {
         }
 
         // Persisted attribution (click ids, UTMs, lyr) rides on EVERY event —
-        // Parity with RN (datalyr-sdk.ts createEventPayload). Without
-        // this, campaign context existed only on app_install: prod 14d showed
-        // 1,003,466 swift events with 0 utm_source and purchase-class exactly
-        // zero on every click key. Caller-supplied eventData (already in
+        // as in the React Native SDK. Without
+        // this, campaign context would exist only on app_install. Caller-supplied eventData (already in
         // enrichedEventData) WINS on key collision — attribution must never
         // clobber an explicit property like track("purchase",
         // ["utm_source": "push"]).
@@ -2585,7 +2565,7 @@ public class DatalyrSDK {
         // Uses cached data — refreshed at init and on ATT change
         if let advertiserData = advertiserSnapshot {
             enrichedEventData["advertiser_data"] = advertiserData
-            // Include key fields at root level for postback workers
+            // Key fields at root level too
             if let idfa = advertiserData["idfa"] as? String {
                 enrichedEventData["idfa"] = idfa
             }
@@ -2889,15 +2869,15 @@ extension AttributionData {
     /// - Parameter includingAppUserIds: include `AttributionData.appUserIdKeys` (`alart`). Only
     ///   for the events in `AttributionData.appUserIdEvents`; general events never carry them.
     func toDictionary(includingAppUserIds: Bool = false) -> [String: Any] {
-        // P2-9: Mirror reflection emitted the Swift property names (utmSource,
-        // liClickId, installTime), but the wire contract ingest reads is the
+        // Mirror reflection emitted the Swift property names (utmSource,
+        // liClickId, installTime), but the wire contract is the
         // snake_case CodingKeys (utm_source, li_click_id, install_time) — so
         // every multi-word key landed camelCase and was read by nothing.
         // Encode through Codable so the dictionary carries exactly the
         // persisted/JSON key names. Value filter unchanged from the Mirror
         // version: non-empty strings only (numeric internals like
         // attribution_captured_at are SDK bookkeeping and stay off the wire).
-        // A legacy `li_click_id` goes out as `li_fat_id` (ingest reads only the latter).
+        // A legacy `li_click_id` goes out as `li_fat_id` (the server reads only the latter).
         var current = self
         current.migrateLegacyClickIds()
         guard let data = try? JSONEncoder().encode(current),

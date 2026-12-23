@@ -35,7 +35,7 @@ internal let ATTRIBUTION_PARAMS = [
     "twclid", "li_fat_id", "msclkid",
 
     // Snapchat appends `ScCid` (keys are lowercased before lookup, so `sccid`); `sclid` is
-    // the canonical name ingest and the web SDK use. Both store as `sclid`.
+    // the canonical name the server and the web SDK use. Both store as `sclid`.
     "sccid", "sclid",
 
     // AppLovin: `aleid` (click id) and `alart` (app-user id). Opaque, kept verbatim.
@@ -45,7 +45,7 @@ internal let ATTRIBUTION_PARAMS = [
     // removed irclickid / fb_click_id / fb_action_ids / fb_action_types / click_id —
     // they were whitelisted (so extractURLParameters collected them) but never assigned to
     // AttributionData and have no field, so they were parsed and dropped. The whitelist now
-    // reflects exactly what is captured. (dclid is captured below — ingest supports it.)
+    // reflects exactly what is captured. (dclid is captured below.)
     "campaign_id", "ad_id", "adset_id", "creative_id",
     "placement_id", "keyword", "matchtype", "network", "device",
 
@@ -165,7 +165,7 @@ internal class AttributionManager {
     /// Parse a deep link, persist its attribution params, and RETURN the extracted params
     /// (click-ids + lyr, lowercased keys) so the caller can emit a `$deep_link` event:
     /// the params were only persisted locally + surfaced to Superwall/RevenueCat client
-    /// attributes, never sent to Datalyr ingest, so server attribution / CAPI couldn't see a
+    /// attributes, never sent to DATALYR, which therefore could not see a
     /// post-install re-engagement ad-click. Empty return = nothing attributable in the URL.
     @discardableResult
     func handleDeepLink(_ url: URL) async -> [String: String] {
@@ -252,7 +252,6 @@ internal class AttributionManager {
         // were never assigned here — so Google App-campaign attribution was dropped on iOS.
         attributionData.gbraid = parameters["gbraid"] ?? attributionData.gbraid
         attributionData.wbraid = parameters["wbraid"] ?? attributionData.wbraid
-        // dclid was whitelisted but never assigned; ingest's clickIdMapping supports it.
         attributionData.dclid = parameters["dclid"] ?? attributionData.dclid
         attributionData.oppref = parameters["oppref"] ?? attributionData.oppref
         attributionData.twclid = parameters["twclid"] ?? attributionData.twclid
@@ -458,7 +457,7 @@ internal class AttributionManager {
     }
 
     /// Minutes since install, or nil when the install time is unknown. Drives the
-    /// ingest-lag retry: a `no_candidates` answer in the first hour may just mean the
+    /// Late-click retry: a `no_candidates` answer in the first hour may just mean the
     /// click has not landed in the analytics store yet.
     func installAgeMinutes() -> Double? {
         guard let installDate = installDate else { return nil }
@@ -678,9 +677,8 @@ internal enum DeferredLookup {
     /// A timed-out lookup is sent once more only in the first hour after install: the
     /// window in which a click is fresh and the user is still in the app. At launch the
     /// retry runs in the background after `app_install`, so it never lengthens initialize().
-    /// Safe because the request carries `anonymous_id`, so the server's click claim
-    /// treats the second request as the same device (identity.js takeIpMatchedClick:
-    /// same `device:` holder → ok).
+    /// Safe because the request carries `anonymous_id`, so the server
+    /// treats the second request as the same device.
     static let timeoutRetryMaxInstallAgeMinutes: Double = 60
 
     static func shouldRetryAfterTimeout(_ error: Error, installAgeMinutes: Double?) -> Bool {
@@ -816,7 +814,7 @@ internal enum DeferredLookup {
     ///
     /// A parsed 200 is the server's definitive answer, matched or not, with two exceptions:
     /// - `att_not_authorized`: the server declined to look, so there is no answer yet;
-    /// - `no_candidates` inside the first hour after install may just be ingest lag
+    /// - `no_candidates` inside the first hour after install may just be a click that arrives late
     ///   (click → queue → analytics store takes seconds to minutes), so it stays eligible
     ///   for one more launch. The attempt cap bounds that retry.
     static func disposition(forBody json: [String: Any], installAgeMinutes: Double?) -> DeferredLookupDisposition {

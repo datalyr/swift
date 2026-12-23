@@ -153,9 +153,8 @@ Minor version: event retries (#9), the install-lookup change (#8), the SKAdNetwo
 ### Added
 - **Device-fingerprint matching opens the server's 7-day tier-2 window.** The deferred
   lookup now sends the device's exact os_version / model / language / timezone
-  (`getDeviceInfo()` + `Locale.preferredLanguages`). The edge worker stamps the
-  click-side approximations of the same signals on every redirect click, and the server
-  scores the overlap: store clicks up to 7 days old can now match, gated by a threshold,
+  (`getDeviceInfo()` + `Locale.preferredLanguages`). The server compares
+  them with the click: store clicks up to 7 days old can now match, gated by a threshold,
   a margin over the runner-up, and at least one agreeing device signal — misses report
   `below_threshold` or `ambiguous`. `deferredLookupWindow` widens 180 min → 7 days to
   match (the click history is server-side; a device offline at install can still recover
@@ -218,9 +217,7 @@ Minor version: event retries (#9), the install-lookup change (#8), the SKAdNetwo
 - **The SDK version is written in exactly one place** (`DatalyrVersion.current`). It was four
   independent literals — the envelope's `context.version`, `properties.sdk_version`, an
   `app_install`-only second stamp, and the `User-Agent` — plus a fifth stale one in a thrown
-  error message. They drifted: a single production request measured on 2026-07-25 carried
-  envelope `2.1.1`, payload `2.1.3` and User-Agent `@datalyr/swift/2.0.2` at once, because
-  `context.version` sat frozen across v2.1.2–v2.1.5. `scripts/validate.sh` now fails the build
+  error message. They had drifted apart. `scripts/validate.sh` now fails the build
   if the Swift constant and the podspec disagree, or if any version literal reappears in
   `Sources/`.
 
@@ -229,8 +226,7 @@ Minor version: event retries (#9), the install-lookup change (#8), the SKAdNetwo
 ### Fixed
 - **`identify()` no longer re-emits unchanged identity.** Every call emitted a
   `$identify` event and ran the web-attribution lookup, even for exact
-  repeats. Apps that call identify on each launch/screen produced up to 129
-  identifies for one user in 24h (6.8/visitor/day measured on 2.1.3).
+  repeats. Apps that call identify on each launch or screen sent many identical events.
   Identity is now fingerprinted on visitorId|userId|sorted-traits: an exact
   repeat is skipped, any change still emits, a visitor rotation always
   re-emits (links are never lost), and `reset()` clears it so logout→login

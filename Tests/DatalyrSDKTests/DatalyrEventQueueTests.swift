@@ -132,7 +132,7 @@ final class DatalyrEventQueueTests: XCTestCase {
         XCTAssertLessThanOrEqual(stats.queueSize, 5, "Queue should respect max size limit")
     }
 
-    // TR-05: overflow evictions are routed to the dead-letter store (replayed next launch),
+    // overflow evictions are routed to the dead-letter store (replayed next launch),
     // not silently dropped.
     func testOverflowEvictionGoesToDeadLetter() async throws {
         let config = HTTPClientConfig(apiKey: "test_api_key", debug: true)
@@ -151,7 +151,7 @@ final class DatalyrEventQueueTests: XCTestCase {
         XCTAssertEqual(dead.count, 2, "the 2 evicted overflow events should be dead-lettered, not lost")
     }
 
-    // TR-05: a purchase (critical) is retained across overflow — cheaper analytics events are
+    // a purchase (critical) is retained across overflow — cheaper analytics events are
     // evicted first, so the purchase never becomes the dead-lettered/dropped one.
     func testOverflowKeepsPurchaseEvictsAnalytics() async throws {
         let config = HTTPClientConfig(apiKey: "test_api_key", debug: true)

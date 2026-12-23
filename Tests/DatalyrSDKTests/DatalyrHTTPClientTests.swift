@@ -52,12 +52,12 @@ final class DatalyrHTTPClientTests: XCTestCase {
         XCTAssertEqual(wire["anonymousId"] as? String, "anon_1")
         XCTAssertNil(wire["userId"], "anonymous mobile events must not fabricate an identified user")
 
-        // IOS-31: session_id MUST be in `context` (where ingest handleServerTrack reads it),
+        // session_id MUST be in `context` (where ingest handleServerTrack reads it),
         // not only in properties — otherwise ingest synthesizes its own session id.
         let context = wire["context"] as? [String: Any]
         XCTAssertEqual(context?["session_id"] as? String, "sess_xyz",
                        "session_id must travel in context for ingest to use the SDK session")
-        // IOS-33/IOS-20: library version must not be the stale hardcoded 2.1.1.
+        // library version must not be the stale hardcoded 2.1.1.
         // Asserted against the shared constant, NOT a literal — a literal here
         // has to be hand-bumped every release, which is the same failure mode
         // that let context.version freeze at 2.1.1 for four releases while

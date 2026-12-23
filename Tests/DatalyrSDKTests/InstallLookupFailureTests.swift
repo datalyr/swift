@@ -1,7 +1,7 @@
 import XCTest
 @testable import DatalyrSDK
 
-/// FX-052 (SDK part) and INST-01 (SDK slice): the install lookup
+/// the install lookup
 /// (POST /attribution/deferred-lookup) sends the SDK's anonymous_id, reports every failed
 /// lookup with an error class and the elapsed milliseconds, and tries a timed-out lookup
 /// once more in the first hour after install.
@@ -84,7 +84,7 @@ final class InstallLookupFailureTests: XCTestCase {
         }
     }
 
-    // MARK: - anonymous_id in the request body (FX-052)
+    // MARK: - anonymous_id in the request body
 
     func testRequestBodyCarriesAnonymousIdWhenGiven() {
         let base: (String?) -> [String: Any] = { id in
@@ -108,7 +108,7 @@ final class InstallLookupFailureTests: XCTestCase {
         XCTAssertEqual(DeferredLookupStub.bodies.first?["anonymous_id"] as? String, anonymousId)
     }
 
-    // MARK: - failure event: error class + elapsed time (INST-01)
+    // MARK: - failure event: error class + elapsed time
 
     func testTimeoutIsReportedAsTimeoutWithElapsedTime() async {
         let sdk = await launch()

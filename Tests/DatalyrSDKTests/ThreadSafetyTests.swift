@@ -35,7 +35,7 @@ final class ThreadSafetyTests: XCTestCase {
         XCTAssertTrue(true, "Concurrent rate limiter access did not crash")
     }
 
-    // 9.B.1: past window capacity the limiter must WAIT (backpressure), never throw — the
+    // past window capacity the limiter must WAIT (backpressure), never throw — the
     // old fixed-window checkLimit() threw rateLimitExceeded, which shouldRetry() classified
     // as non-retryable, so the queue burned a retry per drain pass and dead-lettered backlog
     // events (including purchases). Tiny window so the test runs in ~1s.
@@ -54,7 +54,7 @@ final class ThreadSafetyTests: XCTestCase {
         XCTAssertLessThan(elapsed, 5.0, "Limiter waits must be bounded")
     }
 
-    // 9.B.1 invariant: a burst of 3x window capacity must eventually get a slot for EVERY
+    // A burst of 3x window capacity must eventually get a slot for EVERY
     // event — zero dropped — just slower. Concurrent waiters model the queue draining an
     // offline (airplane-mode) backlog in one burst.
     func testRateLimiterBurstDeliversAllSlots() async {

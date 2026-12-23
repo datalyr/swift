@@ -343,8 +343,8 @@ internal class UnifiedAttributionTracker {
     }
 
     /// Read-only pre-flight: would this value be sent? Commits NOTHING — the
-    /// high-water must only advance once the OS has ACCEPTED the value (audit
-    /// P2: committing before the completion made a transient SKAdNetwork
+    /// high-water must only advance once the OS has ACCEPTED the value
+    /// (committing before the completion made a transient SKAdNetwork
     /// error permanently swallow that conversion value, because the retry was
     /// then skipped as "not higher". The RN SDK commits after acceptance —
     /// this matches it).

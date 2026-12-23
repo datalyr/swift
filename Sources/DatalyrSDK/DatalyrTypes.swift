@@ -21,9 +21,7 @@ public struct DatalyrConfig {
     ///   collection today is to not call `initialize()`.
     ///
     ///   It is kept (rather than removed) because removing a public property is a
-    ///   source-breaking change. Honouring it properly means building a consent
-    ///   apparatus the mobile SDKs do not have — the web SDK's `shouldTrack()` is
-    ///   the reference implementation. Tracked as DEP-01.
+    ///   source-breaking change.
     @available(*, deprecated, message: "Not implemented — stored but never read. Setting this does NOT limit collection.")
     public let respectDoNotTrack: Bool
     public let enableAutoEvents: Bool
@@ -92,11 +90,11 @@ public struct AutoEventConfig {
     /// When false, all screen events are suppressed. Default: true
     public let trackScreenViews: Bool
     /// - Warning: **Not implemented.** Never read. `app_update` is manual-only —
-    ///   call `trackAppUpdate(previousVersion:currentVersion:)` yourself. (DEP-01)
+    ///   call `trackAppUpdate(previousVersion:currentVersion:)` yourself.
     @available(*, deprecated, message: "Not implemented — app_update is manual-only via trackAppUpdate().")
     public let trackAppUpdates: Bool
     /// - Warning: **Not implemented.** Never read. The iOS SDK emits no
-    ///   performance events at all. (DEP-01)
+    ///   performance events at all.
     @available(*, deprecated, message: "Not implemented — the SDK emits no performance events.")
     public let trackPerformance: Bool
     public let sessionTimeoutMs: TimeInterval
@@ -320,7 +318,7 @@ public struct AttributionData: Codable {
     public var gclid: String?
     public var wbraid: String?
     public var gbraid: String?
-    public var dclid: String?   // Google Display & Video 360 (ingest clickIdMapping supports it)
+    public var dclid: String?   // Google Display & Video 360
     public var oppref: String?
     public var twclid: String?
     /// LinkedIn's click id (`li_fat_id`, the param LinkedIn actually appends).
@@ -609,7 +607,7 @@ public struct HTTPResponse {
     }
 }
 
-/// What one ingest answer means for a queued event.
+/// What one answer of the server means for a queued event.
 internal enum DeliveryDisposition: Equatable {
     /// Any 2xx: stored. Removed from the queue and never sent again.
     case delivered
@@ -619,7 +617,7 @@ internal enum DeliveryDisposition: Equatable {
     case retry(after: TimeInterval?)
     /// 429 / 408: backpressure. Kept and retried after `after`; spends no attempt.
     case throttled(after: TimeInterval?)
-    /// 401 / 403 (key refused) or 404 (ingest never answers 404, so it is a misroute in
+    /// 401 / 403 (key refused) or 404 (the server never answers 404, so it is a misroute in
     /// front of it): kept for DatalyrEventQueue.refusalWindow, then dropped and counted.
     case refused
     /// Any other 4xx, or a payload that cannot be encoded: final. Dropped and counted.

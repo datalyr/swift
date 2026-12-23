@@ -3,7 +3,7 @@ Pod::Spec.new do |s|
   s.version          = '2.4.0'
   s.summary          = 'Server-side attribution tracking SDK for iOS'
   s.description      = <<-DESC
-    Datalyr SDK for iOS with server-side tracking API support.
+    DATALYR SDK for iOS with server-side tracking.
     Features include attribution tracking, SKAdNetwork integration,
     Apple Search Ads attribution, offline event queuing, and automatic
     session management.
@@ -11,7 +11,7 @@ Pod::Spec.new do |s|
 
   s.homepage         = 'https://datalyr.com'
   s.license          = { :type => 'MIT', :file => 'LICENSE' }
-  s.author           = { 'Datalyr' => 'sdk@datalyr.com' }
+  s.author           = { 'DATALYR' => 'sdk@datalyr.com' }
   s.source           = {
     :git => 'https://github.com/datalyr/swift.git',
     :tag => s.version.to_s

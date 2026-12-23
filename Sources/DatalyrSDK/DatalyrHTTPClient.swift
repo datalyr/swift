@@ -27,13 +27,9 @@ internal struct HTTPClientConfig {
 
 // MARK: - Rate Limiter (Thread-Safe)
 
-/// Actor-based sliding-window rate limiter with BACKPRESSURE, not drop (9.B.1).
-/// The old fixed-window version THREW `rateLimitExceeded` past 100 requests/min; since
-/// shouldRetry() classified that as non-retryable, every rate-limited send failed on its
-/// first attempt, the queue burned one of its 3 retries per pass, and a >100-event backlog
-/// draining in one burst (e.g. after airplane mode) silently dead-lettered revenue events.
-/// Now callers WAIT until the window has room, so a burst is paced out instead of lost —
-/// mirrors the React Native SDK's enforceRateLimit() fix.
+/// Sliding-window rate limiter: past 100 requests a minute callers wait until the window has
+/// room, so a burst (after airplane mode, say) is spread out and nothing is lost. The React
+/// Native SDK does the same.
 /// (internal, not private, so tests can exercise the pacing with a tiny window.)
 internal actor RateLimiter {
     /// Timestamps of recent sends, oldest first (appends are in time order).
@@ -128,7 +124,7 @@ internal class DatalyrHTTPClient {
     /// should do with the event.
     func sendEvent(_ payload: EventPayload) async -> HTTPResponse {
         // Pace, don't drop: wait for a rate-limit slot (backpressure) instead of
-        // throwing, so a backlog burst is slowed down rather than dead-lettered (9.B.1).
+        // throwing, so a backlog burst is slowed down rather than dead-lettered.
         await waitForRateLimitSlot()
         debugLog("Sending event: \(payload.eventName)")
 
@@ -175,12 +171,11 @@ internal class DatalyrHTTPClient {
         }
     }
 
-    /// What an ingest answer means for the event (the server's answer contract,
-    /// infra/cloudflare/ingest handleServerTrack):
+    /// What the server's answer means for the event:
     /// - any 2xx: stored (a duplicate event id also answers 200), never sent again;
     /// - 429 (Retry-After 1 or 60) and 408: backpressure, retried without spending an attempt;
     /// - 5xx, 503 (Retry-After 5 when the fault is the server's own): retried;
-    /// - 401/403 (key refused) and 404 (never sent by ingest: a misroute): retried for
+    /// - 401/403 (key refused) and 404 (the server never sends it: a misroute): retried for
     ///   DatalyrEventQueue.refusalWindow, then dropped and counted;
     /// - any other 4xx (400 bad body or missing name/identity, 413 too large, 405, 415): this
     ///   exact request can never succeed, so the event is dropped at once and counted.
@@ -188,7 +183,7 @@ internal class DatalyrHTTPClient {
         switch status {
         case 200..<300: return .delivered
         case 429, 408: return .throttled(after: retryAfter)
-        // 404: ingest never answers it, so it comes from a misroute in front of ingest and
+        // 404: the server never answers it, so it comes from a misroute in front of it and
         // would otherwise wipe events on every phone at once.
         case 401, 403, 404: return .refused
         case 400..<500: return .rejected
@@ -321,11 +316,8 @@ internal class DatalyrHTTPClient {
         }
         result["properties"] = properties
 
-        // Add context with explicit source. session_id MUST live in context — the
-        // ingest server-track handler reads the session id from `context.session_id`
-        // (cloudflare/ingest/index.js handleServerTrack), NOT from properties; without
-        // it here, ingest discards the SDK's 30-min session and synthesizes its own
-        // hour-bucketed session id for every iOS event.
+        // Add context with explicit source. session_id MUST live in context: the
+        // server reads it there, not from properties, and otherwise makes up its own.
         var context: [String: Any] = [
             "library": DatalyrVersion.libraryName,
             "version": DatalyrVersion.current,

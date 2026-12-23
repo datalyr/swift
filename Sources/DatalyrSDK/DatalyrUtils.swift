@@ -312,11 +312,9 @@ internal func getCarrierName() -> String? {
 
 /// Current ISO-3166-1 alpha-2 country code derived from device locale.
 ///
-/// Server webhooks (Superwall/RevenueCat) have NULL geo on their own row; only
-/// the matched web visitor's lander pageview carries geo via the bridge. For
+/// Purchases reported by RevenueCat or Superwall carry no location. For
 /// users who skip a web prelander entirely, device locale is the only
-/// zero-config country signal. meta.js USER_DATA_PATHS.country picks up
-/// top-level `country` and hashes it for CAPI's `country` match key.
+/// zero-config country signal.
 ///
 /// Prefers Locale.region.identifier (iOS 16+); falls back to parsing
 /// Locale.current.identifier ("en_US" → "US") for older OS versions. Returns
