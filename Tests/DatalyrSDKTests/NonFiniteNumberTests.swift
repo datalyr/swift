@@ -25,14 +25,14 @@ final class NonFiniteNumberTests: XCTestCase {
         try await super.setUp()
         IngestStub.reset()
         DatalyrHTTPClient.protocolClassesForTesting = [IngestStub.self]
-        await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
+        QueueOnDisk.clear()
         await DatalyrStorage.shared.removeValue(StorageKeys.deadLetterQueue)
     }
 
     override func tearDown() async throws {
         DatalyrHTTPClient.protocolClassesForTesting = nil
         IngestStub.reset()
-        await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
+        QueueOnDisk.clear()
         await DatalyrStorage.shared.removeValue(StorageKeys.deadLetterQueue)
         try await super.tearDown()
     }

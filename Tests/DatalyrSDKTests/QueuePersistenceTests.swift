@@ -71,6 +71,19 @@ final class QueuePersistenceTests: XCTestCase {
         }
     }
 
+    /// Tests make many queues; an app has one. One left over from an earlier test, still
+    /// sending, must not touch the files of the next test.
+    func testAQueueLeftFromAnEarlierTestDoesNotTouchTheNextOne() async throws {
+        let earlier = offlineQueue()
+        await earlier.enqueue(payload("earlier"))
+        await clearStorage()
+
+        let queue = offlineQueue()
+        await queue.enqueue(payload("new"))
+        await earlier.clear() // as when its event was sent
+        XCTAssertEqual(savedIds(), ["new"])
+    }
+
     /// One entry that cannot be read costs that entry, not the queue.
     func testADamagedEntryDoesNotCostTheOthers() async throws {
         let good = try JSONEncoder().encode([payload("one"), payload("two")].map { QueuedEvent(payload: $0) })

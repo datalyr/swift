@@ -34,8 +34,11 @@ internal final class QueueStore {
     /// The range of numbers seen by load(), files that could not be read included.
     private(set) var usedNumbers = QueueStore.firstNumber...QueueStore.firstNumber
 
+    /// Test support: used in place of the folder in Application Support.
+    static var folderForTesting: URL?
+
     static var defaultFolder: URL? {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+        folderForTesting ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
             .appendingPathComponent(folderName, isDirectory: true)
             // On a Mac, Application Support can be shared by several apps.
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "app", isDirectory: true)
