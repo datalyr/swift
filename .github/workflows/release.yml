@@ -71,10 +71,6 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notes
-      - name: The tag was not made in the meantime
-        run: |
-          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" --silent; then
-            echo "The tag $VERSION exists"
-            exit 1
-          fi
-      - run: gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md
+      # Fails if the tag exists, so a release is always made from the checked commit.
+      - run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$VERSION" -f sha="$GITHUB_SHA" --silent
+      - run: gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$VERSION" --notes-file notes.md
