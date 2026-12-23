@@ -149,6 +149,33 @@ final class QueuePersistenceTests: XCTestCase {
         XCTAssertEqual(disk.store().load().map(\.payload.eventId), ["purchase_1"])
     }
 
+    /// An event can be in both stores after the app was closed half-way. Set aside again while
+    /// nothing can be saved, it must not be taken for the old copy and removed.
+    func testAnEventSetAsideAgainIsNotTakenForItsOldCopy() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        func readOnly(_ on: Bool) throws {
+            try FileManager.default.setAttributes([.posixPermissions: on ? 0o500 : 0o700], ofItemAtPath: folder.path)
+        }
+        defer { try? readOnly(false); try? FileManager.default.removeItem(at: folder) }
+        let ledger = QueueLedger.shared
+        let both = QueuedEvent(payload: payload("both"))
+        var queued = both
+        queued.queueNumber = 1_000_000_001
+        XCTAssertTrue(QueueStore(folder: folder).save([queued]))
+        for event in [both, QueuedEvent(payload: payload("aside"))] {
+            ledger.appendDeadLetter(event, capacity: 100, isCritical: { _ in true })
+        }
+
+        try readOnly(true)
+        let queue = offlineQueue(store: QueueStore(folder: folder))
+        await queue.waitForInitialization()
+        ledger.appendDeadLetter(both, capacity: 100, isCritical: { _ in true })
+        try readOnly(false)
+        await queue.enqueue(payload("later"))
+
+        XCTAssertEqual(ledger.deadLetterEntries().map(\.payload.eventId), ["both"])
+    }
+
     /// The old release's queue stays until its events are saved, and goes with the first save
     /// that works: a later launch must not send them again.
     func testTheOldQueueGoesWithTheFirstSaveThatWorks() async throws {

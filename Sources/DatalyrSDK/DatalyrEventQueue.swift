@@ -373,14 +373,17 @@ internal class DatalyrEventQueue {
         // Order (review): the replayed events are saved in the queue FIRST and only
         // then removed from the dead-letter store, so a kill in between leaves them in both
         // places (sent once more, deduplicated by event id on the server), never in neither.
-        let dead = ledger.deadLetterEntries()
+        var dead = ledger.deadLetterEntries()
         if !dead.isEmpty {
             let now = Date().timeIntervalSince1970
             var replays: [QueuedEvent] = []
             var dropped = 0
             let queuedIds: Set<String> = queueLock.withLock { Set(queue.map { $0.payload.eventId }) }
+            // In both places (earlier kill): the queue has it on disk, so this copy goes now.
+            // Later it could be mistaken for one that was set aside again in the meantime.
+            ledger.removeDeadLetters(dead.filter { queuedIds.contains($0.payload.eventId) })
+            dead.removeAll { queuedIds.contains($0.payload.eventId) }
             for event in dead {
-                if queuedIds.contains(event.payload.eventId) { continue } // already queued (earlier kill)
                 let age = now - event.timestamp
                 if event.replayCount >= Self.maxDeadLetterReplays || age > Self.maxDeadLetterAge {
                     dropped += 1
@@ -392,7 +395,7 @@ internal class DatalyrEventQueue {
             if !replays.isEmpty {
                 queueLock.withLock { putInFront(replays) }
             }
-            persistQueue { [ledger, afterReplayPersistForTesting] in
+            persistQueue { [dead, ledger, afterReplayPersistForTesting] in
                 afterReplayPersistForTesting?()
                 if dropped > 0 {
                     ledger.countDrop(.deadLetterExpired, dropped)
