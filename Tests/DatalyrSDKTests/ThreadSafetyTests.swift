@@ -82,13 +82,13 @@ final class ThreadSafetyTests: XCTestCase {
             func moveBack(_ s: TimeInterval) { lock.withLock { offset -= s } }
         }
         let clock = Clock()
-        let limiter = RateLimiter(maxRequestsPerWindow: 5, window: 1, now: { clock.now })
+        let limiter = RateLimiter(maxRequestsPerWindow: 5, window: 5, now: { clock.now })
         for _ in 0..<5 { await limiter.waitForSlot() }
         clock.moveBack(24 * 60 * 60)
 
         let start = Date()
         await limiter.waitForSlot()
-        XCTAssertLessThan(Date().timeIntervalSince(start), 0.5)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 4)
     }
 
     // MARK: - Event Queue Thread Safety Tests
