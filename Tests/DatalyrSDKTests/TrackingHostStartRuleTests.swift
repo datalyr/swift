@@ -293,6 +293,43 @@ final class TrackingHostStartRuleTests: XCTestCase {
         XCTAssertEqual(client.endpointFor(payload(.real)), "https://legacy.example.invalid/track")
     }
 
+    /// The same option sends the event as it was made: an id saved while tracking was allowed
+    /// must not leave the phone after it was turned off.
+    func testWithoutServerTrackingTheIdIsNotSentWithoutPermission() throws {
+        let client = DatalyrHTTPClient(endpoint: "https://legacy.example.invalid/track",
+                                       config: HTTPClientConfig(apiKey: "dk_test_route_key", useServerTracking: false))
+        client.attStatusAtProcessStartProvider = { 3 }
+        func eventData(now: UInt) throws -> [String: Any] {
+            client.attStatusProvider = { now }
+            let body = try XCTUnwrap(client.createRequest(for: payload(.real)).httpBody)
+            let event = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            return try XCTUnwrap(event["eventData"] as? [String: Any])
+        }
+        XCTAssertEqual(try eventData(now: 3)["idfa"] as? String, Self.idfa)
+        let data = try eventData(now: 2)
+        XCTAssertFalse(DatalyrHTTPClient.hasTrackingOnlyFields(data))
+        XCTAssertEqual(data["att_status"] as? Int, 2)
+    }
+
+    func testAnEndpointIsDatalyrsByItsHost() {
+        DatalyrHTTPClient.normalEndpointForTesting = nil
+        for endpoint in ["", "https://ingest.datalyr.com/track", "https://ingest.datalyr.com/track/", "https://INGEST.datalyr.com/track"] {
+            XCTAssertTrue(DatalyrHTTPClient.isDatalyrEndpoint(endpoint), endpoint)
+        }
+        for endpoint in ["https://proxy.example.com/track", "https://ingest.datalyr.com.example.com/track", "not a url"] {
+            XCTAssertFalse(DatalyrHTTPClient.isDatalyrEndpoint(endpoint), endpoint)
+        }
+    }
+
+    /// An event the tracking host refuses for good goes to the normal host, whatever headers
+    /// the answer has.
+    func testARefusalWithRetryAfterFallsBack() async {
+        RouteStub.handler = { host, _ in host == RouteStub.trackingHost ? .status(400, headers: ["Retry-After": "5"]) : .status(200) }
+        let response = await client(start: 3, now: 3).sendEvent(payload(.real))
+        XCTAssertTrue(response.success)
+        XCTAssertEqual(RouteStub.requests.map(\.host), [RouteStub.trackingHost, RouteStub.normalHost])
+    }
+
     /// An app's own endpoint (a proxy, a test server) with the default settings gets every
     /// event, with the id while tracking is allowed and without it when it is not.
     func testOwnEndpointGetsEveryEvent() async {
@@ -408,7 +445,7 @@ final class TrackingHostStartRuleTests: XCTestCase {
         XCTAssertEqual(RouteStub.requests.last?.host, RouteStub.trackingHost)
     }
 
-    // MARK: - Review A1: the tracking host alone keeps answering 429 / Retry-After
+    // MARK: - The tracking host alone keeps answering 429 / Retry-After
 
     func testRepeatedThrottleOnTheTrackingHostFallsBackAfterThreeInARowHonouringEachWait() async {
         for (answer, label) in [(IngestStub.Answer.status(429, headers: ["Retry-After": "1"]), "429 + Retry-After"),
@@ -475,7 +512,7 @@ final class TrackingHostStartRuleTests: XCTestCase {
         XCTAssertTrue(RouteStub.on(RouteStub.normalHost).isEmpty)
     }
 
-    // MARK: - Review A2: a reconnect must not start the skip
+    // MARK: - A reconnect must not start the skip
 
     func testFallbackDoesNotWaitForTheNetwork() {
         // The fallback to the normal host must not wait for connectivity: if it did, a network

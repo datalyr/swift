@@ -197,10 +197,11 @@ internal class DatalyrHTTPClient {
     }
 
     /// Whether a tracking-host attempt falls back to the normal host: no answer (blocked,
-    /// offline, timeout) or an HTTP 4xx/5xx, except 429 and any answer with Retry-After.
+    /// offline, timeout) or an HTTP 4xx/5xx, except 429 and any answer with Retry-After that
+    /// allows another try.
     static func fallsBackFromTrackingHost(_ response: HTTPResponse, hasRetryAfter: Bool) -> Bool {
         if response.disposition == .delivered { return false }
-        if response.statusCode == 0 { return true }
+        if response.statusCode == 0 || response.disposition == .rejected { return true }
         if response.statusCode == 429 || hasRetryAfter { return false }
         return response.statusCode >= 400
     }
@@ -356,7 +357,8 @@ internal class DatalyrHTTPClient {
     /// Whether `endpoint` is DATALYR's own. An app that set its own endpoint (a proxy, a test
     /// server) gets every event there, with the id while tracking is allowed.
     static func isDatalyrEndpoint(_ endpoint: String) -> Bool {
-        endpoint.isEmpty || endpoint == (normalEndpointForTesting ?? normalEndpoint)
+        if endpoint.isEmpty { return true }
+        return URL(string: endpoint)?.host?.lowercased() == URL(string: normalEndpointForTesting ?? normalEndpoint)?.host
     }
 
     private var sendsToDatalyr: Bool { Self.isDatalyrEndpoint(endpoint) }
@@ -500,7 +502,7 @@ internal class DatalyrHTTPClient {
             }
             requestBody = try JSONSerialization.data(withJSONObject: serverPayload)
         } else {
-            requestBody = try EventPayload.wireEncoder().encode(payload)
+            requestBody = try legacyBody(payload, attStatus: attStatus)
         }
         request.httpBody = requestBody
         
@@ -513,6 +515,19 @@ internal class DatalyrHTTPClient {
         return PreparedRequest(request: request, viaTrackingHost: viaTrackingHost)
     }
     
+    /// The body with `useServerTracking: false`: the event as it is, without the advertising id
+    /// when tracking is not allowed now (it may have been when the event was made).
+    private func legacyBody(_ payload: EventPayload, attStatus: UInt) throws -> Data {
+        let body = try EventPayload.wireEncoder().encode(payload)
+        guard attStatus != 3,
+              var event = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+              var data = event["eventData"] as? [String: Any],
+              Self.hasTrackingOnlyFields(data) else { return body }
+        Self.removeTrackingOnlyFields(from: &data, liveAttStatus: attStatus)
+        event["eventData"] = data
+        return try JSONSerialization.data(withJSONObject: event)
+    }
+
     /// Wait for a rate-limit slot using the thread-safe actor (bounded; never throws)
     private func waitForRateLimitSlot() async {
         await rateLimiter.waitForSlot()
