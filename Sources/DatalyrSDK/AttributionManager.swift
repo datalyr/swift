@@ -77,11 +77,11 @@ internal func webMatchEventIds(_ attribution: [String: Any]) -> [String: String]
 
 /// Manages attribution tracking for deep links and app installs
 internal class AttributionManager {
-    private var attributionData = AttributionData()
-    private var isFirstLaunch = false
+    @Locked private var attributionData = AttributionData()
+    @Locked private var isFirstLaunch = false
     /// Install time as a Date, for bounding the deferred web→app lookup. nil when the
     /// persisted stamp is absent or unparseable (install predates this stamp).
-    private var installDate: Date?
+    @Locked private var installDate: Date?
     private let storage = DatalyrStorage.shared
 
     /// Initialize attribution tracking
@@ -474,8 +474,9 @@ internal class AttributionManager {
 
     /// Set attribution data manually
     func setAttributionData(_ data: AttributionData) async {
+        var data = data
+        data.migrateLegacyClickIds()
         attributionData = data
-        attributionData.migrateLegacyClickIds()
         await saveAttributionData()
         debugLog("Attribution data set manually")
     }
