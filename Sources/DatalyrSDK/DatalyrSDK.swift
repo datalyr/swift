@@ -124,9 +124,6 @@ public class DatalyrSDK {
 
     // App lifecycle monitoring
     private var appStateObserver: NSObjectProtocol?
-    #if canImport(UIKit)
-    private var backgroundTaskId: UIBackgroundTaskIdentifier = .invalid
-    #endif
     
     /// Internal (not private) so tests can drive an isolated instance; apps use `shared`.
     internal init() {
@@ -2814,27 +2811,26 @@ public class DatalyrSDK {
     
     #if canImport(UIKit)
     @objc private func appWillResignActive() {
-        // capture THIS resign's task id locally and end exactly it — don't route
-        // through the shared backgroundTaskId field. Otherwise a slow flush #1 (per-event
-        // HTTP retries can take tens of seconds) could end task B begun by a later resign #2,
-        // suspending the app mid-send. (Mirrors the appWillTerminate path's local-taskId pattern.)
-        let taskId = UIApplication.shared.beginBackgroundTask(withName: "datalyr.resign.flush")
-        backgroundTaskId = taskId  // kept so didBecomeActive's endBackgroundTask() can release it on quick foreground
+        flushInBackgroundTime(name: "datalyr.resign.flush")
+    }
 
+    /// Flushes inside background time, so iOS does not suspend the app in the middle of a send.
+    /// Events are already saved, so anything not sent here goes out later.
+    private func flushInBackgroundTime(name: String) {
+        let time = BackgroundTime(
+            begin: { UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: $0).rawValue },
+            end: {
+                let id = UIBackgroundTaskIdentifier(rawValue: $0)
+                if id != .invalid { UIApplication.shared.endBackgroundTask(id) } // .invalid: iOS gave no time
+            }
+        )
         Task {
             await flush()
-            if taskId != .invalid {
-                UIApplication.shared.endBackgroundTask(taskId)
-                // If the field still points at this task, clear it so endBackgroundTask() is a no-op.
-                if backgroundTaskId == taskId { backgroundTaskId = .invalid }
-            }
+            time.end()
         }
     }
     
     @objc private func appDidBecomeActive() {
-        // End background task
-        endBackgroundTask()
-        
         // Refresh session if needed
         Task {
             await refreshSessionIfNeeded()
@@ -2848,23 +2844,7 @@ public class DatalyrSDK {
     }
     
     @objc private func appWillTerminate() {
-        // Final flush before termination, inside a background-task scope so the flush gets
-        // the OS time budget instead of being killed with the process mid-send. (Events are
-        // already persisted on enqueue, so anything not delivered here survives to next launch.)
-        let taskId = UIApplication.shared.beginBackgroundTask(withName: "datalyr.terminate.flush")
-        Task {
-            await flush()
-            if taskId != .invalid {
-                UIApplication.shared.endBackgroundTask(taskId)
-            }
-        }
-    }
-    
-    private func endBackgroundTask() {
-        if backgroundTaskId != .invalid {
-            UIApplication.shared.endBackgroundTask(backgroundTaskId)
-            backgroundTaskId = .invalid
-        }
+        flushInBackgroundTime(name: "datalyr.terminate.flush")
     }
     #endif
     
@@ -2949,9 +2929,6 @@ public class DatalyrSDK {
     private func cleanup() {
         NotificationCenter.default.removeObserver(self)
         eventQueue?.destroy()
-        #if canImport(UIKit)
-        endBackgroundTask()
-        #endif
     }
 }
 
