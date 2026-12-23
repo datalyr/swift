@@ -52,21 +52,15 @@ final class DatalyrHTTPClientTests: XCTestCase {
         XCTAssertEqual(wire["anonymousId"] as? String, "anon_1")
         XCTAssertNil(wire["userId"], "anonymous mobile events must not fabricate an identified user")
 
-        // session_id MUST be in `context` (where ingest handleServerTrack reads it),
-        // not only in properties — otherwise ingest synthesizes its own session id.
+        // session_id MUST be in `context`, where the server reads it,
+        // not only in properties.
         let context = wire["context"] as? [String: Any]
         XCTAssertEqual(context?["session_id"] as? String, "sess_xyz",
-                       "session_id must travel in context for ingest to use the SDK session")
-        // library version must not be the stale hardcoded 2.1.1.
-        // Asserted against the shared constant, NOT a literal — a literal here
-        // has to be hand-bumped every release, which is the same failure mode
-        // that let context.version freeze at 2.1.1 for four releases while
-        // sdk_version moved. See DatalyrVersionTests for the cross-field guard.
+                       "session_id must travel in context")
         XCTAssertEqual(context?["version"] as? String, DatalyrVersion.current)
         XCTAssertEqual(context?["source"] as? String, "mobile_app")
 
-        // properties carry the eventData + sessionId + source; the click-ids survive
-        // (handleServerTrack spreads ...props into event_data).
+        // properties carry the eventData + sessionId + source; the click-ids survive.
         let props = wire["properties"] as? [String: Any]
         XCTAssertEqual(props?["fbclid"] as? String, "fb_abc")
         XCTAssertEqual(props?["_fbp"] as? String, "fb.1.2.3")

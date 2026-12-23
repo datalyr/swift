@@ -28,7 +28,7 @@ internal struct HTTPClientConfig {
 // MARK: - Rate Limiter (Thread-Safe)
 
 /// Sliding-window rate limiter: past 100 requests a minute callers wait until the window has
-/// room, so a burst (after airplane mode, say) is spread out and nothing is lost. The React
+/// room (two windows at most), so a burst (after airplane mode, say) is spread out and nothing is lost. The React
 /// Native SDK does the same.
 /// (internal, not private, so tests can exercise the pacing with a tiny window.)
 internal actor RateLimiter {

@@ -557,7 +557,7 @@ public class DatalyrSDK {
     public func identify(_ userId: String, properties: UserProperties? = nil, provisional: Bool = false) async {
         // buffer pre-init identify (like track() does) instead of dropping it.
         // Apps commonly call identify(userId) at launch concurrently with initialize();
-        // a hard return there lost the identity entirely (no $identify, no visitor_user_links,
+        // a hard return there lost the identity entirely (no $identify,
         // no web-attribution lookup) and every following event went out anonymous.
         let shouldBuffer: Bool = preInitLock.withLock {
             if !initialized {
@@ -618,9 +618,7 @@ public class DatalyrSDK {
         // identify() is host-app-driven and apps commonly call it on every
         // launch, screen or foreground. Emitting a $identify event and running
         // the web-attribution lookup EVERY time is pure waste: the identity is
-        // unchanged, so the server learns nothing new. Measured 2026-07-25:
-        // 6.8 identifies per visitor per day on a shipped 2.1.3 build, worst
-        // single user 129 in 24h (~64.7k events/day from one app).
+        // unchanged, so the server learns nothing new.
         //
         // Identity key = visitorId | userId | [provisional|] sorted traits. Including the
         // visitor id means a rotation (reset/new install) re-emits correctly,
@@ -847,10 +845,8 @@ public class DatalyrSDK {
 
             // Never record an identity-only result as a web match: a real
             // browser visitor with NO click found is an identity, not a touch.
-            // The server's public route now returns found:false for these, but
-            // guard here too — recording them minted ~1,700/hr of false
-            // self-referential bridge rows that fed back into the resolver's
-            // own bridge scan. Same reasoning for a result whose visitor_id is
+            // The server answers found:false for these; this is a second check.
+            // Same reasoning for a result whose visitor_id is
             // OUR OWN current visitor: that is this SDK's prior events
             // reflected back, not a web session.
             if (attribution["identity_only"] as? Bool) == true {
@@ -1216,7 +1212,7 @@ public class DatalyrSDK {
             if let gbraid = attribution["gbraid"] { matchData["gbraid"] = gbraid }
             if let wbraid = attribution["wbraid"] { matchData["wbraid"] = wbraid }
             for (key, value) in webMatchEventIds(attribution) { matchData[key] = value }
-            // Emit both `_fbp`/`_fbc` (extracted by the attribution MV + postback) and the
+            // Emit both `_fbp`/`_fbc` (the names the server reads) and the
             // bare keys — see the email-path note above.
             if let fbp = attribution["_fbp"] ?? attribution["fbp"] {
                 matchData["_fbp"] = fbp

@@ -280,11 +280,11 @@ Minor version: event retries (#9), the install-lookup change (#8), the SKAdNetwo
   the click-ids + lyr) from both the live and the buffered/replayed paths.
 
 ### Fixed
-- **Track-3 review P2: `identify()` now accepts camelCase `phoneNumber`.** It read only
+- **`identify()` now accepts camelCase `phoneNumber`.** It read only
   `properties["phone"]` (unlike `firstName`/`lastName`, which already fell back to camelCase), so a
   caller passing `phoneNumber` lost the phone advanced-matching signal on iOS. Added the
   `phoneNumber → phone` fallback, matching the RN SDK.
-- **Track-3 review P2: `app_install` is protected from queue-overflow eviction.** `isCriticalEvent`
+- **`app_install` is protected from queue-overflow eviction.** `isCriticalEvent`
   keyed on revenue names / value keys only, so `app_install` (no value key) was non-critical and
   could be evicted from a large first-launch offline backlog, then dropped by `deadLetter`'s
   `suffix(100)` — permanently losing install attribution (the exact loss the overflow guard targets). The
@@ -338,7 +338,7 @@ Minor version: event retries (#9), the install-lookup change (#8), the SKAdNetwo
 
 ## [2.1.7] - 2026-06-10
 
-Full-stack review (FULL_STACK_REVIEW_2026-06-10) fix pass. Fixes a host-app crash,
+Fixes a host-app crash,
 several SKAN under-reporting bugs, dead session/flush timers, pre-init drop paths, and
 cross-user identity contamination. 14 new XCTests (85 total, green).
 
@@ -428,26 +428,24 @@ suite (69 tests), and fixes verified attribution-loss and event-delivery bugs.
   assigned in `processAttributionParameters` — so Google App-campaign attribution (gclid is
   frequently absent in-app under ATT/ITP) was lost. Now captured.
 - **`alias()` wrote no identity links.** It emitted event name `alias` (not `$alias`) with
-  snake_case `previous_id`/`user_id`, but the ingest link builder matches only `$alias` and
+  snake_case `previous_id`/`user_id`, but the server matches only `$alias` and
   reads camelCase `previousId`/`userId` — so every alias-based identity merge was silently
-  dropped (no `visitor_user_links` row). Now emits `$alias` with both casings (matches the
+  dropped. Now emits `$alias` with both casings (matches the
   Node/RN SDKs). `identify()` was unaffected and already linked correctly.
 - **Server-track wire-contract fixes** (the default `useServerTracking=true` path sends a
   Segment-shaped body via `transformForServerAPI`):
   - **`session_id` now travels in `context`**, where the ingest server-track handler reads
     it. It was sent in `properties`, so ingest discarded the SDK's 30-min session and
     synthesized its own hour-bucketed session id for every iOS event.
-  - **Web→app bridge now emits `_fbp`/`_fbc`** (the Meta cookie names the attribution
-    materialized view + postback actually extract) alongside the bare `fbp`/`fbc`. Only the
-    bare keys were sent, which no reader extracts — so recovered web touches contributed no
+  - **Web→app bridge now emits `_fbp`/`_fbc`** (the Meta cookie names the server
+    reads) alongside the bare `fbp`/`fbc`. Only the bare keys were sent, so recovered web touches contributed no
     fbp/fbc to Meta CAPI, lowering match quality.
   - Fixed the hardcoded stale library `version` in the server payload context (`2.1.1` →
     `2.1.6`) and the `User-Agent` header (`@datalyr/swift/2.0.2` → `2.1.6`); `sdk_version`
     in event_data was already correct.
   - **`att_status` now serializes as a number, not a string.** It's a `UInt`, which Swift's
     `as? Int` cast does not match, so the JSON sanitizer fell through to a string conversion
-    and shipped `"0"`/`"3"`. Confirmed against production. (Verified end-to-end with a
-    real prod iOS event.)
+    and shipped `"0"`/`"3"`.
 - **Periodic flush + session-timeout timers never fired.** They were `Timer.scheduledTimer`
   registered on a cooperative-pool thread with no run loop. The flush safety-net is now a
   `DispatchSourceTimer` (fires without a run loop).
@@ -472,8 +470,7 @@ suite (69 tests), and fixes verified attribution-loss and event-delivery bugs.
   + revenue were never recorded. Rewritten to Apple's recommended **mixed model**:
   `fineValue = (funnelRank << 3) | revenueTier` (3 bits funnel rank, down-funnel = higher; 3 bits
   revenue tier), so values fit 0–63 and `purchase` always outranks `signup`. **Coordinated release:**
-  your SKAN dashboard schema must be updated to the new value→meaning mapping — see
-  `docs-v2/SKAN_CONVERSION_VALUE_SCHEMA_2026-06-03.md`. Confirm the event→rank order matches your LTV model.
+  your SKAN dashboard schema must be updated to the new value→meaning mapping. Confirm the event→rank order matches your LTV model.
 
 ## [2.1.5] - 2026-05-31
 

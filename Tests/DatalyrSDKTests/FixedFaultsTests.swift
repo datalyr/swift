@@ -1,13 +1,12 @@
 import XCTest
 @testable import DatalyrSDK
 
-/// Tests for the FULL_STACK_REVIEW_2026-06-10 iOS fixes (FSR-*). Each test names the FSR id
-/// it guards so a future regression points straight back to the finding.
-final class FullStackReviewTests: XCTestCase {
+/// Faults fixed in 2.1.7 that must not come back.
+final class FixedFaultsTests: XCTestCase {
 
     // MARK: - validateEventData / sanitize must never crash on non-JSON values
 
-    func testFSR1_validateEventDataAcceptsDateURLUUID_noCrash() {
+    func testValidateEventDataAcceptsDateURLUUID_noCrash() {
         // These dicts would raise an uncatchable NSException inside
         // JSONSerialization.data(withJSONObject:) on the RAW dict — the host-app crash.
         // validateEventData must guard with isValidJSONObject + sanitize, returning true.
@@ -24,7 +23,7 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertFalse(validateEventData(["items": String(repeating: "x", count: 200_001)]))
     }
 
-    func testFSR1_sanitizeForJSONObjectProducesJSONSafeShape() {
+    func testSanitizeForJSONObjectProducesJSONSafeShape() {
         let date = Date(timeIntervalSince1970: 0)
         let sanitized = sanitizeForJSONObject([
             "d": date,
@@ -43,7 +42,7 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertTrue(JSONSerialization.isValidJSONObject(sanitized["nested"] as? [String: Any] ?? [:]))
     }
 
-    func testFSR1_track_and_identify_doNotCrashWithDateValues() async {
+    func testTrack_and_identify_doNotCrashWithDateValues() async {
         // End-to-end: track() and identify() with Date/URL values must not crash. These run
         // before initialize() so they exercise the pre-init buffering path too (no network).
         await DatalyrSDK.shared.track("signup", eventData: ["signup_date": Date(), "url": URL(string: "https://x.co")!])
@@ -53,7 +52,7 @@ final class FullStackReviewTests: XCTestCase {
 
     // MARK: - mergeWebAttribution gap-fills gbraid / wbraid / lyr
 
-    func testFSR30_mergeWebAttributionFillsGbraidWbraidLyr() async {
+    func testMergeWebAttributionFillsGbraidWbraidLyr() async {
         let mgr = AttributionManager()
         await mgr.mergeWebAttribution([
             "gbraid": "GB_123",
@@ -68,7 +67,7 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertEqual(data.gclid, "GC_000")
     }
 
-    func testFSR30_mergeWebAttributionDoesNotOverwriteExistingGbraid() async {
+    func testMergeWebAttributionDoesNotOverwriteExistingGbraid() async {
         let mgr = AttributionManager()
         // Seed existing gbraid via a first merge, then a second should NOT overwrite (gap-fill).
         await mgr.mergeWebAttribution(["gbraid": "ORIGINAL"])
@@ -78,7 +77,7 @@ final class FullStackReviewTests: XCTestCase {
 
     // MARK: - oppref round-trips through Codable persistence
 
-    func testFSR35_opprefRoundTripsThroughCodable() throws {
+    func testOpprefRoundTripsThroughCodable() throws {
         var attribution = AttributionData()
         attribution.fbclid = "FB"
         attribution.oppref = "OPENAI_REF"
@@ -94,7 +93,7 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertEqual(decoded.dclid, "DC", "dclid must round-trip")
     }
 
-    func testFSR35_fullAttributionDataRoundTripFieldForField() throws {
+    func testFullAttributionDataRoundTripFieldForField() throws {
         var a = AttributionData()
         a.lyr = "lyr1"; a.datalyr = "dl1"; a.dlTag = "tag"; a.dlCampaign = "camp"
         a.utmSource = "google"; a.utmMedium = "cpc"; a.utmCampaign = "c"; a.utmTerm = "t"; a.utmContent = "ct"
@@ -116,7 +115,7 @@ final class FullStackReviewTests: XCTestCase {
 
     // MARK: - ATTRIBUTION_PARAMS whitelist matches captured fields
 
-    func testFSR86_dclidWhitelistedAndDeadEntriesRemoved() {
+    func testDclidWhitelistedAndDeadEntriesRemoved() {
         XCTAssertTrue(ATTRIBUTION_PARAMS.contains("dclid"), "dclid must stay whitelisted (now captured)")
         // The dropped entries had no AttributionData field and were parsed-then-discarded.
         for dead in ["irclickid", "fb_click_id", "fb_action_ids", "fb_action_types", "click_id"] {
@@ -127,7 +126,7 @@ final class FullStackReviewTests: XCTestCase {
 
     // MARK: - SKAN revenue tier honors Int-typed revenue
 
-    func testFSR87_encoderReadsIntRevenue() {
+    func testEncoderReadsIntRevenue() {
         let encoder = ConversionValueEncoder(template: .ecommerce)
         // Int (native) used to cast to nil via `as? Double`, losing the revenue tier.
         let intResult = encoder.encodeWithSKAN4(event: "purchase", properties: ["revenue": 50])
@@ -139,7 +138,7 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertEqual(intResult.coarseValue, "high")
     }
 
-    func testFSR87_encoderReadsValueKeyAsInt() {
+    func testEncoderReadsValueKeyAsInt() {
         let encoder = ConversionValueEncoder(template: .ecommerce)
         let r = encoder.encodeWithSKAN4(event: "purchase", properties: ["value": 5])
         // $5 → tier 2; 56 | 2 = 58.
@@ -148,7 +147,7 @@ final class FullStackReviewTests: XCTestCase {
 
     // MARK: - SKAN high-water guard is monotonic and survives across calls
 
-    func testFSR7_conversionValueGuardIsMonotonic() {
+    func testConversionValueGuardIsMonotonic() {
         // Exercise the persisted high-water GUARD only (applyHighWaterForTest), separate from
         // the OS SKAdNetwork call which fails in the simulator.
         let tracker = UnifiedAttributionTracker.shared
@@ -180,7 +179,7 @@ final class FullStackReviewTests: XCTestCase {
 
     // MARK: - 429 / 408 are retryable
 
-    func testFSR31_429And408AreRetryable() {
+    func test429And408AreRetryable() {
         func disposition(_ status: Int) -> DeliveryDisposition { DatalyrHTTPClient.disposition(forStatus: status, retryAfter: nil) }
         XCTAssertEqual(disposition(429), .throttled(after: nil))
         XCTAssertEqual(disposition(408), .throttled(after: nil))
@@ -191,7 +190,7 @@ final class FullStackReviewTests: XCTestCase {
 
     // MARK: - queue init merges (does not overwrite) concurrently-enqueued events
 
-    func testFSR84_initializeQueueMergesPersistedAndLive() async {
+    func testInitializeQueueMergesPersistedAndLive() async {
         // Persist a fake backlog, then enqueue a live event BEFORE re-initializing, and assert
         // both survive (merge, not assign). Uses a fresh queue + clean keys.
         QueueOnDisk.clear()
@@ -224,7 +223,7 @@ final class FullStackReviewTests: XCTestCase {
 
     // MARK: - iOS normalizes event names (spaces → underscores) like RN/web
 
-    func testTR20a_normalizeEventNameSpacesToUnderscores() {
+    func testNormalizeEventNameSpacesToUnderscores() {
         // Was: iOS validateEventName REJECTED any name with a space, so track("Order Completed")
         // was silently dropped while the RN bare build recorded it. Now normalized, then valid.
         XCTAssertEqual(normalizeEventName("Order Completed"), "Order_Completed")
