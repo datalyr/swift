@@ -4,8 +4,6 @@ import Foundation
 
 /// Configuration for HTTP client
 internal struct HTTPClientConfig {
-    let maxRetries: Int
-    let retryDelay: TimeInterval
     let timeout: TimeInterval
     let apiKey: String // Required for server-side tracking
     let workspaceId: String? // Optional for backward compatibility
@@ -13,16 +11,12 @@ internal struct HTTPClientConfig {
     let debug: Bool
     
     init(
-        maxRetries: Int = 3,
-        retryDelay: TimeInterval = 1.0,
         timeout: TimeInterval = 15.0,
         apiKey: String,
         workspaceId: String? = nil,
         useServerTracking: Bool = true,
         debug: Bool = false
     ) {
-        self.maxRetries = maxRetries
-        self.retryDelay = retryDelay
         self.timeout = timeout
         self.apiKey = apiKey
         self.workspaceId = workspaceId
@@ -33,23 +27,23 @@ internal struct HTTPClientConfig {
 
 // MARK: - Rate Limiter (Thread-Safe)
 
-/// Actor-based sliding-window rate limiter with BACKPRESSURE, not drop (9.B.1).
-/// The old fixed-window version THREW `rateLimitExceeded` past 100 requests/min; since
-/// shouldRetry() classified that as non-retryable, every rate-limited send failed on its
-/// first attempt, the queue burned one of its 3 retries per pass, and a >100-event backlog
-/// draining in one burst (e.g. after airplane mode) silently dead-lettered revenue events.
-/// Now callers WAIT until the window has room, so a burst is paced out instead of lost —
-/// mirrors the React Native SDK's enforceRateLimit() fix.
+/// Sliding-window rate limiter: past 100 requests a minute callers wait until the window has
+/// room (two windows at most), so a burst (after airplane mode, say) is spread out and nothing is lost. The React
+/// Native SDK does the same.
 /// (internal, not private, so tests can exercise the pacing with a tiny window.)
 internal actor RateLimiter {
     /// Timestamps of recent sends, oldest first (appends are in time order).
     private var requestTimestamps: [TimeInterval] = []
     private let maxRequestsPerWindow: Int
     private let window: TimeInterval
+    /// Clock (seconds since 1970). Tests replace it.
+    private let now: () -> TimeInterval
 
-    init(maxRequestsPerWindow: Int = 100, window: TimeInterval = 60) {
+    init(maxRequestsPerWindow: Int = 100, window: TimeInterval = 60,
+         now: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 }) {
         self.maxRequestsPerWindow = maxRequestsPerWindow
         self.window = window
+        self.now = now
     }
 
     /// Wait (bounded) until the sliding window has room, then claim a slot. Never throws.
@@ -57,11 +51,12 @@ internal actor RateLimiter {
         // Bound the total wait so a send can never hang forever: past the deadline we
         // proceed anyway and let the server arbitrate — its 429 is handled as transient
         // backpressure, which retries without burning the failure budget.
-        let deadline = Date().timeIntervalSince1970 + window * 2
+        let deadline = now() + window * 2
 
         while true {
-            let now = Date().timeIntervalSince1970
-            requestTimestamps.removeAll { now - $0 >= window }
+            let now = self.now()
+            // A send in the future was counted before the clock was moved back: forget it.
+            requestTimestamps.removeAll { now - $0 >= window || $0 > now }
 
             if requestTimestamps.count < maxRequestsPerWindow || now >= deadline {
                 requestTimestamps.append(now)
@@ -93,9 +88,10 @@ internal class DatalyrHTTPClient {
     /// the network and then answer after a reconnect (which would start the skip although the
     /// tracking host never failed with a network present).
     private let noWaitSession: URLSession
-    private let rateLimiter = RateLimiter()
+    private let rateLimiter: RateLimiter
     
-    init(endpoint: String, config: HTTPClientConfig) {
+    init(endpoint: String, config: HTTPClientConfig, rateLimiter: RateLimiter = RateLimiter()) {
+        self.rateLimiter = rateLimiter
         // Use server-side API if flag is set (default to true for v1.0.0)
         self.endpoint = config.useServerTracking
             ? (endpoint.isEmpty ? "https://ingest.datalyr.com/track" : endpoint)
@@ -138,7 +134,7 @@ internal class DatalyrHTTPClient {
     /// should do with the event.
     func sendEvent(_ payload: EventPayload) async -> HTTPResponse {
         // Pace, don't drop: wait for a rate-limit slot (backpressure) instead of
-        // throwing, so a backlog burst is slowed down rather than dead-lettered (9.B.1).
+        // throwing, so a backlog burst is slowed down rather than dead-lettered.
         await waitForRateLimitSlot()
         debugLog("Sending event: \(payload.eventName)")
 
@@ -271,12 +267,11 @@ internal class DatalyrHTTPClient {
         }
     }
 
-    /// What an ingest answer means for the event (the server's answer contract,
-    /// infra/cloudflare/ingest handleServerTrack):
+    /// What the server's answer means for the event:
     /// - any 2xx: stored (a duplicate event id also answers 200), never sent again;
     /// - 429 (Retry-After 1 or 60) and 408: backpressure, retried without spending an attempt;
     /// - 5xx, 503 (Retry-After 5 when the fault is the server's own): retried;
-    /// - 401/403 (key refused) and 404 (never sent by ingest: a misroute): retried for
+    /// - 401/403 (key refused) and 404 (the server never sends it: a misroute): retried for
     ///   DatalyrEventQueue.refusalWindow, then dropped and counted;
     /// - any other 4xx (400 bad body or missing name/identity, 413 too large, 405, 415): this
     ///   exact request can never succeed, so the event is dropped at once and counted.
@@ -284,7 +279,7 @@ internal class DatalyrHTTPClient {
         switch status {
         case 200..<300: return .delivered
         case 429, 408: return .throttled(after: retryAfter)
-        // 404: ingest never answers it, so it comes from a misroute in front of ingest and
+        // 404: the server never answers it, so it comes from a misroute in front of it and
         // would otherwise wipe events on every phone at once.
         case 401, 403, 404: return .refused
         case 400..<500: return .rejected
@@ -306,25 +301,6 @@ internal class DatalyrHTTPClient {
         return .retry(after: nil)
     }
 
-    /// Send multiple events in a batch
-    func sendBatch(_ payloads: [EventPayload]) async -> [HTTPResponse] {
-        // For now, send events individually
-        // In production, you might want to implement true batching
-        return await withTaskGroup(of: HTTPResponse.self) { group in
-            for payload in payloads {
-                group.addTask {
-                    await self.sendEvent(payload)
-                }
-            }
-            
-            var responses: [HTTPResponse] = []
-            for await response in group {
-                responses.append(response)
-            }
-            return responses
-        }
-    }
-    
     // MARK: - Private Methods
     
     /// Longest wait a `Retry-After` header can ask for. Ingest sends 1, 5 or 60.
@@ -500,6 +476,10 @@ internal class DatalyrHTTPClient {
                 DatalyrHTTPClient.removeTrackingOnlyFields(from: &properties, liveAttStatus: attStatus)
                 serverPayload["properties"] = properties
             }
+            // data(withJSONObject:) raises an uncatchable exception for anything it cannot write.
+            guard JSONSerialization.isValidJSONObject(serverPayload) else {
+                throw HTTPError.unencodablePayload
+            }
             requestBody = try JSONSerialization.data(withJSONObject: serverPayload)
         } else {
             requestBody = try legacyBody(payload, attStatus: attStatus)
@@ -533,37 +513,7 @@ internal class DatalyrHTTPClient {
         await rateLimiter.waitForSlot()
     }
     
-    /// Test-only: expose the HTTP-status retry classification so the suite can assert
-    /// 429/408 are retryable without reaching the network. Mirrors the .httpError branch below.
-    func isRetryableStatusForTest(_ code: Int) -> Bool {
-        switch Self.disposition(forStatus: code, retryAfter: nil) {
-        case .retry, .throttled: return true
-        default: return false
-        }
-    }
-
     // MARK: - Utility Methods
-    
-    /// Test connectivity to the endpoint
-    func testConnection() async -> Bool {
-        let testPayload = EventPayload(
-            workspaceId: "test",
-            visitorId: "test",
-            anonymousId: "test",
-            sessionId: "test",
-            eventId: "test",
-            eventName: "connection_test"
-        )
-        
-        let response = await sendEvent(testPayload)
-        return response.success
-    }
-    
-    /// Update endpoint URL
-    func updateEndpoint(_ newEndpoint: String) {
-        // Note: This would require recreating the client in practice
-        debugLog("Endpoint update requested: \(newEndpoint)")
-    }
     
     /// Transform payload for server-side API format
     /// (internal, not private, so the wire-contract test can assert the exact shape.)
@@ -581,7 +531,7 @@ internal class DatalyrHTTPClient {
         result["anonymousId"] = payload.anonymousId ?? payload.visitorId
 
         // Add properties (sanitized for JSON compatibility)
-        var properties: [String: Any] = sanitizeForJSON(payload.eventData ?? [:])
+        var properties: [String: Any] = sanitizeForJSONObject(payload.eventData ?? [:])
         properties["sessionId"] = payload.sessionId
         properties["source"] = payload.source ?? "mobile_app"
         if let deviceCtx = payload.deviceContext,
@@ -593,11 +543,8 @@ internal class DatalyrHTTPClient {
         }
         result["properties"] = properties
 
-        // Add context with explicit source. session_id MUST live in context — the
-        // ingest server-track handler reads the session id from `context.session_id`
-        // (cloudflare/ingest/index.js handleServerTrack), NOT from properties; without
-        // it here, ingest discards the SDK's 30-min session and synthesizes its own
-        // hour-bucketed session id for every iOS event.
+        // Add context with explicit source. session_id MUST live in context: the
+        // server reads it there, not from properties, and otherwise makes up its own.
         var context: [String: Any] = [
             "library": DatalyrVersion.libraryName,
             "version": DatalyrVersion.current,
@@ -605,58 +552,11 @@ internal class DatalyrHTTPClient {
             "session_id": payload.sessionId
         ]
         if let userProperties = payload.userProperties {
-            context["userProperties"] = sanitizeForJSON(userProperties)
+            context["userProperties"] = sanitizeForJSONObject(userProperties)
         }
         result["context"] = context
 
         return result
-    }
-
-    /// Recursively sanitize a dictionary to only contain JSON-compatible types
-    private func sanitizeForJSON(_ dict: [String: Any]) -> [String: Any] {
-        var result: [String: Any] = [:]
-        for (key, value) in dict {
-            if let sanitized = sanitizeValue(value) {
-                result[key] = sanitized
-            }
-        }
-        return result
-    }
-
-    /// Sanitize a single value for JSON compatibility
-    private func sanitizeValue(_ value: Any) -> Any? {
-        // Unwrap AnyCodable
-        if let anyCodable = value as? AnyCodable {
-            return sanitizeValue(anyCodable.value)
-        }
-        // Primitives
-        if let v = value as? String { return v }
-        if let v = value as? Int { return v }
-        // UInt is NOT caught by `as? Int` in Swift — without this it falls through to the
-        // "\(value)" last-resort below and ships as a STRING. att_status (ATT status 0-3,
-        // a UInt) was being sent as "0"/"3" instead of a number. Keep it numeric.
-        if let v = value as? UInt { return Int(exactly: v) ?? Int(v & UInt(Int.max)) }
-        if let v = value as? Double { return v }
-        if let v = value as? Bool { return v }
-        if let v = value as? Float { return Double(v) }
-        // Collections
-        if let dict = value as? [String: Any] {
-            return sanitizeForJSON(dict)
-        }
-        if let arr = value as? [Any] {
-            return arr.compactMap { sanitizeValue($0) }
-        }
-        // Null
-        if value is NSNull { return nil }
-        // Optional nil check
-        let mirror = Mirror(reflecting: value)
-        if mirror.displayStyle == .optional && mirror.children.isEmpty {
-            return nil
-        }
-        // Last resort — string conversion
-        let str = "\(value)"
-        if str == "nil" || str == "Optional(nil)" { return nil }
-        return str
     }
 }
 
@@ -676,8 +576,8 @@ internal enum HTTPError: Error, LocalizedError {
     case invalidURL
     case invalidResponse
     case authenticationFailed
-    case rateLimitExceeded
     case httpError(Int, String?)
+    case unencodablePayload
     
     var errorDescription: String? {
         switch self {
@@ -687,27 +587,10 @@ internal enum HTTPError: Error, LocalizedError {
             return "Invalid response"
         case .authenticationFailed:
             return "Authentication failed"
-        case .rateLimitExceeded:
-            return "Rate limit exceeded: max 100 requests per minute"
         case .httpError(let code, let message):
             return "HTTP \(code): \(message ?? "Unknown error")"
-        }
-    }
-}
-
-// MARK: - DispatchQueue Extension
-
-extension DispatchQueue {
-    func sync<T>(_ work: () throws -> T) async throws -> T {
-        return try await withCheckedThrowingContinuation { continuation in
-            self.sync {
-                do {
-                    let result = try work()
-                    continuation.resume(returning: result)
-                } catch {
-                    continuation.resume(throwing: error)
-                }
-            }
+        case .unencodablePayload:
+            return "Event data cannot be written as JSON"
         }
     }
 }

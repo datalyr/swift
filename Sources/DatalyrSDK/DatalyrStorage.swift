@@ -17,6 +17,12 @@ internal protocol Storage {
     func clear() async
 }
 
+/// One entry of a stored array; `value` is nil when the entry cannot be decoded.
+private struct ReadableElement<T: Decodable>: Decodable {
+    let value: T?
+    init(from decoder: Decoder) throws { value = try? T(from: decoder) }
+}
+
 // MARK: - Datalyr Storage
 
 /// Storage manager for Datalyr SDK using UserDefaults.
@@ -136,13 +142,34 @@ internal class DatalyrStorage: Storage {
         return userDefaults.object(forKey: prefixedKey) != nil ? userDefaults.double(forKey: prefixedKey) : nil
     }
 
+    func removeValueSync(_ key: String) {
+        userDefaults.removeObject(forKey: keyPrefix + key)
+    }
+
     func setDoubleSync(_ key: String, value: Double) {
         userDefaults.set(value, forKey: keyPrefix + key)
     }
 
     func getCodableArraySync<T: Codable>(_ key: String, type: T.Type) -> [T]? {
         guard let data = userDefaults.data(forKey: keyPrefix + key) else { return nil }
-        return try? JSONDecoder().decode([T].self, from: data)
+        return Self.decodeReadableElements(data, as: T.self)
+    }
+
+    /// Decodes an array and leaves out the entries that cannot be read, so one damaged entry
+    /// does not cost the rest. nil when the data is not an array at all.
+    private static func decodeReadableElements<T: Decodable>(_ data: Data, as type: T.Type) -> [T]? {
+        return try? JSONDecoder().decode([ReadableElement<T>].self, from: data).compactMap(\.value)
+    }
+
+    /// Stores an array whose elements are already JSON, in the form getCodableArraySync reads.
+    func setEncodedArraySync(_ key: String, elements: [Data]) {
+        var data = Data("[".utf8)
+        for (i, element) in elements.enumerated() {
+            if i > 0 { data.append(UInt8(ascii: ",")) }
+            data.append(element)
+        }
+        data.append(UInt8(ascii: "]"))
+        userDefaults.set(data, forKey: keyPrefix + key)
     }
 
     func setCodableArraySync<T: Codable>(_ key: String, value: [T]) {

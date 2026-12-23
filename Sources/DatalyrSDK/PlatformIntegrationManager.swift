@@ -12,7 +12,7 @@ import AppTrackingTransparency
 /// Conversion event routing to ad platforms (Meta, TikTok, Google) is handled
 /// server-side via the postback system — no client-side ad SDKs needed.
 internal class PlatformIntegrationManager {
-    private var asaIntegration: AppleSearchAdsIntegration?
+    @Locked private var asaIntegration: AppleSearchAdsIntegration?
 
     /// Forwarded to AppleSearchAdsIntegration.onAttributionFetched. Set BEFORE initialize().
     var onAppleSearchAdsAttribution: ((AppleSearchAdsAttribution) -> Void)?

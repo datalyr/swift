@@ -289,9 +289,9 @@ final class AttributionTests: XCTestCase {
         }
     }
 
-    // MARK: - TR-17: handleDeepLink returns the extracted params (so a $deep_link event fires)
+    // MARK: - handleDeepLink returns the extracted params (so a $deep_link event fires)
 
-    func testTR17_handleDeepLinkReturnsExtractedClickIdsAndLyr() async {
+    func testHandleDeepLinkReturnsExtractedClickIdsAndLyr() async {
         let mgr = AttributionManager()
         let url = URL(string: "https://app.datalyr.com/promo?fbclid=FB_123&gclid=G_456&lyr=L_789&noise=x")!
         let params = await mgr.handleDeepLink(url)
@@ -301,7 +301,7 @@ final class AttributionTests: XCTestCase {
         XCTAssertNil(params["noise"], "non-attribution params are filtered out")
     }
 
-    func testTR17_handleDeepLinkReturnsEmptyWhenNoAttributionParams() async {
+    func testHandleDeepLinkReturnsEmptyWhenNoAttributionParams() async {
         let mgr = AttributionManager()
         let params = await mgr.handleDeepLink(URL(string: "https://app.datalyr.com/home")!)
         XCTAssertTrue(params.isEmpty, "no attributable params → empty return → no $deep_link event")
@@ -325,6 +325,8 @@ final class AttributionTests: XCTestCase {
         await launch1.recordDeferredLookupAttempt()
 
         // Launch 2: first-launch marker is now spent, but no answer was ever received.
+        // (The install time is stored in whole milliseconds, so not within the same one.)
+        try? await Task.sleep(nanoseconds: 2_000_000)
         let launch2 = AttributionManager()
         await launch2.initialize()
         XCTAssertFalse(launch2.isInstall(), "second launch is no longer a first launch")

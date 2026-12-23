@@ -27,24 +27,24 @@ internal class AutoEventsManager {
     private let storage = DatalyrStorage.shared
     
     // Session tracking
-    private var currentSession: SessionData?
+    @Locked private var currentSession: SessionData?
     // DispatchSourceTimer (not Timer): initializeSessionTracking / updateSessionActivity run
     // on Swift-concurrency cooperative-pool threads with no running RunLoop, so a
     // Timer.scheduledTimer registered there would NEVER fire (the same class of bug fixed in
     // DatalyrEventQueue). A dispatch-source timer on a dedicated serial queue fires
     // regardless of any run loop, and can be (re)scheduled/cancelled from any thread.
-    private var sessionTimer: DispatchSourceTimer?
+    @Locked private var sessionTimer: DispatchSourceTimer?
     private let sessionTimerQueue = DispatchQueue(label: "com.datalyr.session-timer")
-    private var lastActivityTime = Date()
-    private var isInitialized = false
+    @Locked private var lastActivityTime = Date()
+    @Locked private var isInitialized = false
     
     // Screen tracking
-    private var currentScreen: String?
-    private var previousScreen: String?
-    private var screenStartTime: Date?
+    @Locked private var currentScreen: String?
+    @Locked private var previousScreen: String?
+    @Locked private var screenStartTime: Date?
     
     // App version tracking
-    private var lastTrackedVersion: String?
+    @Locked private var lastTrackedVersion: String?
     
     init(trackingDelegate: AutoEventsTrackingDelegate, config: AutoEventConfig) {
         self.trackingDelegate = trackingDelegate
@@ -117,8 +117,6 @@ internal class AutoEventsManager {
     /// Start (or restart) the session timeout timer. Dispatch-source based so it fires
     /// without a RunLoop, and safe to schedule/cancel across threads.
     private func startSessionTimer() {
-        sessionTimer?.cancel()
-
         let timeout = config.sessionTimeoutMs / 1000
         let timer = DispatchSource.makeTimerSource(queue: sessionTimerQueue)
         timer.schedule(deadline: .now() + timeout, repeating: .never, leeway: .seconds(1))
@@ -126,13 +124,21 @@ internal class AutoEventsManager {
             self?.handleSessionTimeout()
         }
         timer.resume()
-        sessionTimer = timer
+        $sessionTimer.withLock { current in
+            current?.cancel()
+            current = timer
+        }
     }
     
     /// Handle session timeout
     private func handleSessionTimeout() {
-        guard let session = currentSession else { return }
-        
+        // Taken and cleared in one step, so a session ends once.
+        let ended: SessionData? = $currentSession.withLock { session in
+            defer { session = nil }
+            return session
+        }
+        guard let session = ended else { return }
+
         let sessionDuration = Date().timeIntervalSince(session.startTime)
         
         // Track session end
@@ -145,7 +151,6 @@ internal class AutoEventsManager {
             "os_version": session.osVersion
         ])
         
-        currentSession = nil
         debugLog("Session ended due to timeout", data: ["duration": sessionDuration])
     }
     
@@ -154,21 +159,18 @@ internal class AutoEventsManager {
     /// session_start/session_end and the pageview `session_id` enrichment kept emitting the
     /// stale init-time id while event payloads carried the new one.
     func updateSessionId(_ newSessionId: String) {
-        guard var session = currentSession, session.sessionId != newSessionId else { return }
-        session.sessionId = newSessionId
-        currentSession = session
+        guard let session = currentSession, session.sessionId != newSessionId else { return }
+        currentSession?.sessionId = newSessionId
         debugLog("Auto-events session id synced", data: ["sessionId": newSessionId])
     }
 
     /// Update session activity
     private func updateSessionActivity() {
-        lastActivityTime = Date()
-        
-        if let session = currentSession {
-            var updatedSession = session
-            updatedSession.lastActivityTime = lastActivityTime
-            updatedSession.eventCount += 1
-            currentSession = updatedSession
+        let now = Date()
+        lastActivityTime = now
+        $currentSession.withLock { session in
+            session?.lastActivityTime = now
+            session?.eventCount += 1
         }
         
         // Reset session timer
@@ -195,10 +197,7 @@ internal class AutoEventsManager {
         self.screenStartTime = Date()
 
         // Update session pageview count
-        if var session = currentSession {
-            session.pageviewCount += 1
-            currentSession = session
-        }
+        currentSession?.pageviewCount += 1
 
         updateSessionActivity()
 
@@ -318,8 +317,10 @@ internal class AutoEventsManager {
     
     /// Clean up resources
     func destroy() {
-        sessionTimer?.cancel()
-        sessionTimer = nil
+        $sessionTimer.withLock { current in
+            current?.cancel()
+            current = nil
+        }
         
         NotificationCenter.default.removeObserver(self)
         

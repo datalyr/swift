@@ -452,13 +452,13 @@ final class TrackingHostStartRuleTests: XCTestCase {
                                 (.status(429), "429"),
                                 (.status(503, headers: ["Retry-After": "1"]), "503 + Retry-After")] {
             RouteStub.reset()
-            await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
+            QueueOnDisk.clear()
             let clock = Box<TimeInterval>(1_800_000_000)
             let client = fallbackClient(clock: clock)
             RouteStub.handler = { host, _ in host == RouteStub.trackingHost ? answer : .status(200) }
             let queue = await makeQueue(client)
             queue.now = { clock.value }
-            await queue.enqueue(payload(.real, eventId: "evt_throttled"))
+            await queue.enqueue(payload(.real, eventId: "evt_throttled"))?.value
 
             // Three answers in a row from the tracking host; before each retry the queue waits
             // for the time the server asked for.
@@ -485,7 +485,7 @@ final class TrackingHostStartRuleTests: XCTestCase {
             XCTAssertEqual(last?.host, RouteStub.normalHost, label)
             XCTAssertEqual(last?.eventId, "evt_throttled", label)
             XCTAssertFalse(last?.rawBody.contains(Self.idfa) ?? true, label)
-            await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
+            QueueOnDisk.clear()
         }
     }
 
@@ -529,7 +529,7 @@ final class TrackingHostStartRuleTests: XCTestCase {
         RouteStub.handler = { _, _ in online.value ? .status(200) : .failure(.notConnectedToInternet) }
         let queue = await makeQueue(client)
         queue.now = { clock.value }
-        await queue.enqueue(payload(.real, eventId: "evt_offline"))
+        await queue.enqueue(payload(.real, eventId: "evt_offline"))?.value
         XCTAssertEqual(queue.getStats().queueSize, 1, "kept while offline")
         XCTAssertEqual(client.trackingHostAvoidedUntil, 0, "offline: no skip")
 

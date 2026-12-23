@@ -218,19 +218,6 @@ internal class AdAttributionKitIntegration {
         return false
     }
 
-    /// Check if re-engagement tracking is available (iOS 18.0+, PostbackUpdate.conversionTypes)
-    var isReengagementAvailable: Bool {
-        DatalyrAdAttributionKit.supportsReengagement
-    }
-
-    /// Check if overlapping windows are available (iOS 18.4+)
-    var isOverlappingWindowsAvailable: Bool {
-        if #available(iOS 18.4, *) {
-            return true
-        }
-        return false
-    }
-
     /// Get current conversion state
     func getConversionState() -> (fineValue: Int, coarseValue: String, isLocked: Bool) {
         return (currentFineValue, currentCoarseValue.rawValue, conversionWindowLocked)
@@ -339,13 +326,6 @@ internal class UnifiedAttributionTracker {
         }
     }
 
-    /// Persisted high-water state, read/written under stateLock.
-    private func currentState() -> (fine: Int, coarseRank: Int, locked: Bool) {
-        stateLock.withLock {
-            (storage.integer(forKey: fineKey), storage.integer(forKey: coarseKey), storage.bool(forKey: lockedKey))
-        }
-    }
-
     /// Decide whether a candidate value should be sent and, if so, commit it as the new
     /// high-water. Returns nil to skip (locked window, or not an increase). Atomic.
     private func commitIfHigher(fine: Int, coarseRank newCoarse: Int, lock: Bool) -> Bool {
@@ -363,8 +343,8 @@ internal class UnifiedAttributionTracker {
     }
 
     /// Read-only pre-flight: would this value be sent? Commits NOTHING — the
-    /// high-water must only advance once the OS has ACCEPTED the value (audit
-    /// P2: committing before the completion made a transient SKAdNetwork
+    /// high-water must only advance once the OS has ACCEPTED the value
+    /// (committing before the completion made a transient SKAdNetwork
     /// error permanently swallow that conversion value, because the retry was
     /// then skipped as "not higher". The RN SDK commits after acceptance —
     /// this matches it).
@@ -596,7 +576,7 @@ internal class UnifiedAttributionTracker {
 
 // MARK: - Non-iOS fallback
 // SKAdNetwork is iOS-only. Provide a no-op UnifiedAttributionTracker so the package still
-// compiles for the other declared platforms (macOS/tvOS/watchOS hosts, `swift build` on a Mac).
+// compiles on a Mac (`swift build`).
 internal class UnifiedAttributionTracker {
     static let shared = UnifiedAttributionTracker()
     private init() {}
