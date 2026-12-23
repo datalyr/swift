@@ -25,7 +25,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      checks: read
+      actions: read
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ inputs.version }}
@@ -35,14 +35,19 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: .github/release-check.sh "$VERSION" "$RUNNER_TEMP/notes.md"
-      - name: All CI checks passed on this commit
+      - name: CI passed on this commit
         run: |
           set -euo pipefail
-          gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/check-runs?filter=latest" \
-            --jq '.check_runs[] | select(.app.slug == "github-actions" and (.details_url | contains("/runs/'"$GITHUB_RUN_ID"'/") | not)) | [.name, .conclusion // .status] | @tsv' > "$RUNNER_TEMP/checks.tsv"
-          cat "$RUNNER_TEMP/checks.tsv"
-          grep -q "^test	success$" "$RUNNER_TEMP/checks.tsv" || { echo "The check 'test' has not passed on this commit"; exit 1; }
-          ! grep -v "	success$" "$RUNNER_TEMP/checks.tsv" || { echo "Not every check has passed"; exit 1; }
+          RESULT=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push&branch=main" \
+            --jq '.workflow_runs[0] | .conclusion // .status // "none"')
+          echo "CI on $GITHUB_SHA: $RESULT"
+          [ "$RESULT" = "success" ] || { echo "Wait until CI has passed on main, then start this workflow again"; exit 1; }
+      # Without this, GitHub would make a missing environment by itself, with no approval.
+      - name: The environment "release" asks a person
+        run: |
+          set -euo pipefail
+          RULES=$(gh api "repos/$GITHUB_REPOSITORY/environments/release" --jq '[.protection_rules[] | select(.type == "required_reviewers")] | length')
+          [ "$RULES" -ge 1 ] || { echo "The environment 'release' has no required reviewer"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: notes
@@ -66,4 +71,10 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: notes
+      - name: The tag was not made in the meantime
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$VERSION" --silent; then
+            echo "The tag $VERSION exists"
+            exit 1
+          fi
       - run: gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$VERSION" --notes-file notes.md

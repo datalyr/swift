@@ -35,6 +35,11 @@ For maintainers. Swift Package Manager and CocoaPods install the SDK from its Gi
 1. In one pull request, set the version in `DatalyrVersion.swift` and `DatalyrSDK.podspec`, and give the changelog text the heading `## [2.5.0] - 2026-12-31`.
 2. Merge it and wait until all checks on `main` have passed.
 3. Run the workflow **Release** on `main` with the version, and approve it. It makes the tag and the GitHub release.
-4. In a second pull request, set the version in the README's install steps.
+4. In a second pull request, set the version in the README's install steps. Until it is merged, the version check fails on pull requests that already have a newer version number.
 
-The workflow is off until the repository variable `SDK_RELEASE` is `on`. Before that, make an environment named `release` with a required reviewer.
+If CI says that public API disappeared or changed its form, put it back. A reviewed exception goes in `.github/api-changes.txt`.
+
+The workflow is off until the repository variable `SDK_RELEASE` is `on`. Set it up in this order:
+
+1. Make an environment named `release`, with a required reviewer, that allows the branch `main` only.
+2. Set the variable `SDK_RELEASE` to `on`.
