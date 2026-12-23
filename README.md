@@ -21,7 +21,7 @@ Track your iOS app with DATALYR and see which channel, campaign and ad drove eve
 
 ## Install
 
-The SDK supports iOS 13 and later.
+The SDK supports iOS 13 and later. The SwiftUI examples below use `App` and `onOpenURL` (iOS 14) and `.task` (iOS 15); the tracking permission prompt needs iOS 14.5.
 
 **Swift Package Manager:**
 
