@@ -74,7 +74,7 @@ jobs:
           pod ipc spec DatalyrSDK.podspec | python3 -c '
           import json, sys
           spec = json.load(sys.stdin)
-          assert not spec.get("dependencies"), "the pod must not depend on other pods"
+          assert "\"dependencies\"" not in json.dumps(spec), "the pod must not depend on other pods"
           assert "PrivacyInfo.xcprivacy" in json.dumps(spec["resource_bundles"]), "no privacy manifest"'
 
   # Nothing public may disappear or change its form since the newest release. (API that exists
