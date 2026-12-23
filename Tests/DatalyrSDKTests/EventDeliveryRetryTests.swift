@@ -645,4 +645,40 @@ final class EventDeliveryRetryTests: XCTestCase {
         XCTAssertEqual(IngestStub.eventIds.sorted(), (0..<90).map { "evt_\($0)" }.sorted())
         XCTAssertEqual(queue.getStats().queueSize, 0)
     }
+
+    /// Waits until the server has been asked `count` times.
+    private func waitForRequests(_ count: Int) async {
+        while IngestStub.eventIds.count < count { try? await Task.sleep(nanoseconds: 2_000_000) }
+    }
+
+    /// A full queue makes room, but not by setting aside the event that is on its way: it
+    /// would be delivered now and sent again at the next launch.
+    func testAFullQueueDoesNotSetAsideTheEventBeingSent() async throws {
+        IngestStub.handler = { _ in Thread.sleep(forTimeInterval: 0.2); return .status(200) }
+        let queue = await makeQueue(maxQueueSize: 12)
+        queue.setOnlineStatus(false)
+        for i in 0..<12 { await queue.enqueue(payload(id: "evt_\(i)")) }
+        queue.setOnlineStatus(true)
+        await waitForRequests(1)
+        await queue.enqueue(payload(id: "extra"))
+        await queue.flush()
+
+        XCTAssertEqual(QueueLedger.shared.deadLetterEntries().map(\.payload.eventId), ["evt_10"])
+        XCTAssertEqual(IngestStub.eventIds, (0..<10).map { "evt_\($0)" } + ["evt_11", "extra"])
+    }
+
+    /// Two events with one id (set by the app): the answer to the first says nothing about
+    /// the second, which was not sent yet.
+    func testTheAnswerToOneEventDoesNotRemoveAnotherWithTheSameId() async throws {
+        IngestStub.handler = { _ in
+            Thread.sleep(forTimeInterval: 0.2)
+            return .status(IngestStub.eventIds.count > 1 ? 200 : 400)
+        }
+        let queue = await makeQueue()
+        await queue.enqueue(payload(id: "order_1"))
+        await waitForRequests(1)
+        await queue.enqueue(payload(id: "order_1"))
+        await queue.flush()
+        XCTAssertEqual(IngestStub.eventIds, ["order_1", "order_1"])
+    }
 }

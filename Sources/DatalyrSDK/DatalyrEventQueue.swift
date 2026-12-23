@@ -68,6 +68,8 @@ internal class DatalyrEventQueue {
     // dispatch-source timer on processingQueue fires regardless of any run loop.
     private var flushTimer: DispatchSourceTimer?
     private var _isProcessing = false
+    /// Queue numbers of the batch being sent.
+    private var _sending: Set<Int> = []
     private var _isOnline = true
 
     // Drives _isOnline from real connectivity so the offline queue actually holds events
@@ -180,7 +182,10 @@ internal class DatalyrEventQueue {
                 // NON-critical event instead (keep revenue/conversion events), and dead-letter
                 // the evicted one so it's replayed on the next launch rather than lost forever.
                 // All-critical → evict the oldest (still dead-lettered, capped at 100).
-                let idx = queue.firstIndex(where: { !Self.isCriticalEvent($0) }) ?? 0
+                // An event being sent now stays: set aside, it would be sent twice.
+                let idx = queue.firstIndex(where: { !_sending.contains($0.queueNumber) && !Self.isCriticalEvent($0) })
+                    ?? queue.firstIndex(where: { !_sending.contains($0.queueNumber) })
+                    ?? 0
                 let removed = queue.remove(at: idx)
                 evicted = removed
                 debugLog("Queue full (\(config.maxQueueSize)); evicting \(removed.payload.eventName) → dead-letter")
@@ -505,7 +510,9 @@ internal class DatalyrEventQueue {
         // Get events to process (up to batch size)
         let eventsToProcess: [QueuedEvent] = queueLock.withLock {
             let batchSize = min(config.batchSize, queue.count)
-            return Array(queue.prefix(batchSize))
+            let batch = Array(queue.prefix(batchSize))
+            _sending = Set(batch.map(\.queueNumber))
+            return batch
         }
 
         var removed: [QueuedEvent] = []
@@ -573,11 +580,12 @@ internal class DatalyrEventQueue {
 
         // Apply the outcome under the lock.
         let delay: TimeInterval? = queueLock.withLock {
-            if let updated = updated, let index = queue.firstIndex(where: { $0.payload.eventId == updated.payload.eventId }) {
+            if let updated = updated, let index = queue.firstIndex(where: { $0.queueNumber == updated.queueNumber }) {
                 queue[index] = updated
             }
-            let ids = Set(removed.map { $0.payload.eventId })
-            if !ids.isEmpty { queue.removeAll { ids.contains($0.payload.eventId) } }
+            let numbers = Set(removed.map(\.queueNumber))
+            if !numbers.isEmpty { queue.removeAll { numbers.contains($0.queueNumber) } }
+            _sending = []
             guard paused else { return nil }
             if countsAsFailure { _consecutiveFailures += 1 }
             let wait = waitHint.map { Self.retryAfterWait($0) }
