@@ -719,6 +719,12 @@ public struct AnyCodable: Codable {
         switch value {
         case let intValue as Int:
             try container.encode(intValue)
+        // NaN and infinity have no JSON form. Throwing here would stop the whole saved queue
+        // from being written, not just this value.
+        case let doubleValue as Double where !doubleValue.isFinite:
+            try container.encodeNil()
+        case let floatValue as Float where !floatValue.isFinite:
+            try container.encodeNil()
         case let doubleValue as Double:
             try container.encode(doubleValue)
         case let floatValue as Float:
@@ -733,7 +739,9 @@ public struct AnyCodable: Codable {
             try container.encode(urlValue.absoluteString)
         case let numberValue as NSNumber:
             // NSNumber can wrap bool, int, or double
-            if CFGetTypeID(numberValue) == CFBooleanGetTypeID() {
+            if !numberValue.doubleValue.isFinite {
+                try container.encodeNil() // CGFloat, Decimal
+            } else if CFGetTypeID(numberValue) == CFBooleanGetTypeID() {
                 try container.encode(numberValue.boolValue)
             } else if numberValue.doubleValue == Double(numberValue.intValue) {
                 try container.encode(numberValue.intValue)
