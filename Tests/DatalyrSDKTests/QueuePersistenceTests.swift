@@ -227,7 +227,9 @@ final class QueuePersistenceTests: XCTestCase {
     /// With a full disk the events wait in memory only. They count for the size too.
     func testLargeEventsThatCannotBeSavedAreLimitedToo() async throws {
         let store = try brokenDisk().store()
-        let queue = offlineQueue(store: store) // 100 places
+        let client = DatalyrHTTPClient(endpoint: "https://ingest.example.invalid/track", config: HTTPClientConfig(apiKey: "dk_fake"))
+        let queue = DatalyrEventQueue(httpClient: client, config: QueueConfig(maxQueueSize: 100, flushInterval: 3600), startsNetworkMonitor: false, store: store)
+        queue.setOnlineStatus(false)
         let large = String(repeating: "x", count: 190_000)
         for i in 0..<40 {
             await queue.enqueue(EventPayload(workspaceId: "", visitorId: "v", anonymousId: "a", sessionId: "s", eventId: "e\(i)",
