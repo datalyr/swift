@@ -29,7 +29,7 @@ No public function was removed or changed.
 All new options are off by default.
 
 ### Added
-- `DatalyrConfig.ipEchoHost`: when set, the install lookup can also use the phone's IPv4 address, through a token signed by the server, and sends the time of the first launch (`install_time`). The server does not support this yet: leave it unset.
+- `DatalyrConfig.ipEchoHost`: reserved for a server feature that is not ready. Leave it unset.
 - `appAccountToken()`: an id you can pass as StoreKit 2's `appAccountToken`. It is nil before `initialize()` and changes on `reset()`.
 
 ## [2.3.0] - 2026-11-25
@@ -38,13 +38,13 @@ All new options are off by default.
 - `initialize()` no longer waits for the first events to be sent. They are saved before it returns and sent right after, so `datalyrDidInitialize` fires before they arrive. It still waits for the install lookup, 10 seconds at most, on the first launch, and on up to 3 launches in the first 7 days if that failed.
 - `initializeWithSKAdNetwork` and `configureWithSKAdNetwork` keep every field of your config. **Check your config:** `useServerTracking: false` now works there too, and sends events to your own `endpoint`. Remove it if you send to DATALYR.
 - The conversion value functions of `AdAttributionKitBridge` never lower a value that was already sent.
-- Error messages print only when `debug` is on.
+- Error messages print only when `debug` is on, except configuration mistakes found at `initialize()`.
 - Tracking an event no longer waits for the main thread. Apps that blocked the main thread while waiting for the SDK could hang.
 
 ### Changed
 - Events are kept and sent again after a server error, a timeout or a lost connection, with growing pauses and the same event id. After 10 failed attempts an event is set aside and tried again at a later launch.
 - Any 2xx answer counts as delivered.
-- Events refused with 401, 403 or 404 are tried for 10 minutes and then dropped. Events refused with another 4xx are dropped at once. Both are counted.
+- Events refused with 401, 403 or 404 are tried for 10 minutes and then dropped. Events refused with another 4xx, except 408 and 429, are dropped at once. Both are counted.
 - `datalyrDidFailToSendEvent` also fires for dropped events. Do not track the event again from there: it would be refused again.
 - The install lookup sends the anonymous id. If it gets no answer, `$attribution_match` says why (`reason: request_failed`). After a timeout it is tried once more in the background.
 
@@ -78,7 +78,7 @@ All new options are off by default.
 ## [2.1.18] - 2026-10-13
 
 ### Added
-- The install lookup sends the tracking permission (`att_status`), and runs again when the user allows tracking.
+- The install lookup sends the tracking permission (`att_status`). If it was declined without permission, it runs again when the user allows tracking.
 
 ### Changed
 - If the lookup is not possible without permission, it no longer uses up an attempt.
@@ -92,7 +92,7 @@ All new options are off by default.
 
 ### Added
 - Click ids from links: `li_fat_id` (LinkedIn), `sclid` (Snapchat), `aleid` and `alart` (AppLovin). `alart` is sent only when tracking is allowed, and only with installs and opened links.
-- The privacy manifest declares the user id.
+- The privacy manifest declares the user id (linked, used for tracking). **Check your App Store privacy answers.**
 
 ### Changed
 - `li_click_id` is no longer read or sent. `AttributionData.liClickId` is deprecated; use `liFatId`.
@@ -109,7 +109,7 @@ All new options are off by default.
 ## [2.1.15] - 2026-09-03
 
 ### Added
-- On iOS 17.4 and later, conversion values also go to AdAttributionKit. Re-engagement values need iOS 18.
+- On iOS 17.4 and later, conversion values also go to AdAttributionKit. Re-engagement values need iOS 18: on iOS 17.4 to 17.x, `updateReengagementConversionValue` now throws `unsupportedIOSVersion`.
 
 ### Fixed
 - The privacy manifest no longer lists the hosts for events as tracking domains. iOS blocked events there until the user allowed tracking.
@@ -139,7 +139,7 @@ All new options are off by default.
 - `bindProviderIdentity(namespace:providerUserId:)`: links the user id of RevenueCat or Superwall to the person.
 
 ### Fixed
-- The RevenueCat attribute is named `datalyr_id`. RevenueCat dropped the old name.
+- The RevenueCat attribute is named `datalyr_id` (before: `$datalyrId`, which RevenueCat dropped).
 
 ## [2.1.11] - 2026-07-25
 
@@ -157,14 +157,14 @@ All new options are off by default.
 - Every event carries click ids and UTMs, not only `app_install`. Your own properties win.
 
 ### Fixed
-- Attribution properties have the names the server reads, such as `utm_source`.
+- Attribution properties have the names the server reads, such as `utm_source` (before: `utmSource`).
 - A web match without ad data is no longer recorded.
 - An SKAdNetwork value counts as sent only after iOS accepts it.
 
 ## [2.1.8] - 2026-07-12
 
 ### Changed
-- The privacy manifest declares tracking and the data the SDK sends. **Check your App Store privacy answers.**
+- The privacy manifest declares tracking and the data the SDK sends: device id, email, phone number, purchases, coarse location and product interaction, all linked and used for tracking. **Check your App Store privacy answers.**
 
 ### Added
 - `event_id` in the properties of an event sets its id. Use it so that an event sent twice counts once.
@@ -199,12 +199,12 @@ All new options are off by default.
 ### Fixed
 - The SDK compiles with Xcode 26.
 - `gbraid` and `wbraid` are read from links.
-- `alias()` links the two ids. Before, the server did not recognize it.
+- `alias()` links the two ids. The event is now `$alias` (before: `alias`, which the server did not recognize).
 - The session id and Meta's `_fbp` and `_fbc` reach the server, and `att_status` is a number.
 - `flush()` sends the whole queue, also on a timer, and the SDK notices when the phone is offline.
 
 ### Changed
-- SKAdNetwork conversion values have a new scheme: a purchase now always ranks above a sign-up. **Update the scheme in your ad platforms:** value = funnel step × 8 + revenue step.
+- SKAdNetwork conversion values have a new scheme: a purchase now always ranks above a sign-up. **Update the scheme in your ad platforms:** value = funnel step × 8 + revenue step. Both steps run from 0 to 7; see `ConversionValueEncoder.swift`.
 
 ## [2.1.5] - 2026-05-31
 

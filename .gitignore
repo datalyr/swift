@@ -6,6 +6,7 @@ build/
 xcuserdata/
 *.xcuserstate
 *.xcworkspace
+*.ipa
 
 # Swift Package Manager
 .build/
@@ -14,3 +15,6 @@ Package.resolved
 
 # CocoaPods
 Pods/
+
+# Carthage
+Carthage/
