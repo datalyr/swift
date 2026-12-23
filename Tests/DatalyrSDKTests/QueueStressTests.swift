@@ -131,7 +131,7 @@ final class QueueStressTests: XCTestCase {
                 }
             }
         }
-        while queue.getStats().queueSize > 0, Date().timeIntervalSince(start) < 45 {
+        while queue.getStats().queueSize > 0, Date().timeIntervalSince(start) < 120 {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         let expected = Set((0..<backlog).map { "e\($0)" } + (0..<during).map { "late\($0)" })

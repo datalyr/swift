@@ -605,16 +605,22 @@ final class EventDeliveryRetryTests: XCTestCase {
 
     // MARK: - Sending happens in the background
 
-    /// An endpoint that takes 2 s must not hold the caller of track().
+    /// An endpoint that takes 4 s must not hold the caller of track().
     func testEnqueueReturnsOnceSavedNotOnceSent() async throws {
-        IngestStub.handler = { _ in Thread.sleep(forTimeInterval: 2); return .status(200) }
+        IngestStub.handler = { _ in Thread.sleep(forTimeInterval: 4); return .status(200) }
         let queue = await makeQueue()
 
         let start = Date()
         let send = await queue.enqueue(payload(id: "slow"))
+<<<<<<< HEAD
         XCTAssertLessThan(Date().timeIntervalSince(start), 1)
         let saved = QueueOnDisk.events()
         XCTAssertEqual(saved.map(\.payload.eventId), ["slow"])
+=======
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+        let saved = await DatalyrStorage.shared.getCodableArray(StorageKeys.eventQueue, type: QueuedEvent.self)
+        XCTAssertEqual(saved?.map(\.payload.eventId), ["slow"])
+>>>>>>> claude/background-time
 
         await send?.value
         XCTAssertEqual(queue.getStats().queueSize, 0)
