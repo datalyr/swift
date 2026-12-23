@@ -37,4 +37,51 @@ jobs:
           # Print each test's result and any assertion; -quiet hides which
           # assertion failed.
           xcodebuild test -scheme DatalyrSDK -destination "id=$udid" -skipPackagePluginValidation \
-            | grep -E "^Test Case|error:|\*\* TEST|Executed" 
+            | grep -E "^Test Case|error:|\*\* TEST|Executed"
+
+  # The SDK as an app gets it. The oldest and the newest Xcode that GitHub offers: a compiler
+  # change must not reach customers first.
+  package:
+    name: package (${{ matrix.xcode }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, xcode: "16.0" }
+          - { runner: macos-26, xcode: "26.6" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/package-check.sh
+
+  cocoapods:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pod lib lint DatalyrSDK.podspec --platforms=ios --allow-warnings
+
+  # Nothing public may disappear or change its form since the newest release. A deliberate
+  # change goes in .github/api-changes.txt, one line per message, with a new major version.
+  public-api:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare with the newest release
+        run: |
+          set -euo pipefail
+          TAG=$(git tag --list '[0-9]*' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          echo "Comparing with $TAG"
+          touch .github/api-changes.txt
+          swift package diagnose-api-breaking-changes "$TAG" --breakage-allowlist-path .github/api-changes.txt
