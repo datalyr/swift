@@ -218,19 +218,6 @@ internal class AdAttributionKitIntegration {
         return false
     }
 
-    /// Check if re-engagement tracking is available (iOS 18.0+, PostbackUpdate.conversionTypes)
-    var isReengagementAvailable: Bool {
-        DatalyrAdAttributionKit.supportsReengagement
-    }
-
-    /// Check if overlapping windows are available (iOS 18.4+)
-    var isOverlappingWindowsAvailable: Bool {
-        if #available(iOS 18.4, *) {
-            return true
-        }
-        return false
-    }
-
     /// Get current conversion state
     func getConversionState() -> (fineValue: Int, coarseValue: String, isLocked: Bool) {
         return (currentFineValue, currentCoarseValue.rawValue, conversionWindowLocked)
@@ -336,13 +323,6 @@ internal class UnifiedAttributionTracker {
         case "high": return 2
         case "medium": return 1
         default: return 0
-        }
-    }
-
-    /// Persisted high-water state, read/written under stateLock.
-    private func currentState() -> (fine: Int, coarseRank: Int, locked: Bool) {
-        stateLock.withLock {
-            (storage.integer(forKey: fineKey), storage.integer(forKey: coarseKey), storage.bool(forKey: lockedKey))
         }
     }
 

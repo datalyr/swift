@@ -4,8 +4,6 @@ import Foundation
 
 /// Configuration for HTTP client
 internal struct HTTPClientConfig {
-    let maxRetries: Int
-    let retryDelay: TimeInterval
     let timeout: TimeInterval
     let apiKey: String // Required for server-side tracking
     let workspaceId: String? // Optional for backward compatibility
@@ -13,16 +11,12 @@ internal struct HTTPClientConfig {
     let debug: Bool
     
     init(
-        maxRetries: Int = 3,
-        retryDelay: TimeInterval = 1.0,
         timeout: TimeInterval = 15.0,
         apiKey: String,
         workspaceId: String? = nil,
         useServerTracking: Bool = true,
         debug: Bool = false
     ) {
-        self.maxRetries = maxRetries
-        self.retryDelay = retryDelay
         self.timeout = timeout
         self.apiKey = apiKey
         self.workspaceId = workspaceId
@@ -216,25 +210,6 @@ internal class DatalyrHTTPClient {
         return .retry(after: nil)
     }
 
-    /// Send multiple events in a batch
-    func sendBatch(_ payloads: [EventPayload]) async -> [HTTPResponse] {
-        // For now, send events individually
-        // In production, you might want to implement true batching
-        return await withTaskGroup(of: HTTPResponse.self) { group in
-            for payload in payloads {
-                group.addTask {
-                    await self.sendEvent(payload)
-                }
-            }
-            
-            var responses: [HTTPResponse] = []
-            for await response in group {
-                responses.append(response)
-            }
-            return responses
-        }
-    }
-    
     // MARK: - Private Methods
     
     /// Longest wait a `Retry-After` header can ask for. Ingest sends 1, 5 or 60.
@@ -316,37 +291,7 @@ internal class DatalyrHTTPClient {
         await rateLimiter.waitForSlot()
     }
     
-    /// Test-only: expose the HTTP-status retry classification so the suite can assert
-    /// 429/408 are retryable without reaching the network. Mirrors the .httpError branch below.
-    func isRetryableStatusForTest(_ code: Int) -> Bool {
-        switch Self.disposition(forStatus: code, retryAfter: nil) {
-        case .retry, .throttled: return true
-        default: return false
-        }
-    }
-
     // MARK: - Utility Methods
-    
-    /// Test connectivity to the endpoint
-    func testConnection() async -> Bool {
-        let testPayload = EventPayload(
-            workspaceId: "test",
-            visitorId: "test",
-            anonymousId: "test",
-            sessionId: "test",
-            eventId: "test",
-            eventName: "connection_test"
-        )
-        
-        let response = await sendEvent(testPayload)
-        return response.success
-    }
-    
-    /// Update endpoint URL
-    func updateEndpoint(_ newEndpoint: String) {
-        // Note: This would require recreating the client in practice
-        debugLog("Endpoint update requested: \(newEndpoint)")
-    }
     
     /// Transform payload for server-side API format
     /// (internal, not private, so the wire-contract test can assert the exact shape.)
@@ -459,7 +404,6 @@ internal enum HTTPError: Error, LocalizedError {
     case invalidURL
     case invalidResponse
     case authenticationFailed
-    case rateLimitExceeded
     case httpError(Int, String?)
     
     var errorDescription: String? {
@@ -470,8 +414,6 @@ internal enum HTTPError: Error, LocalizedError {
             return "Invalid response"
         case .authenticationFailed:
             return "Authentication failed"
-        case .rateLimitExceeded:
-            return "Rate limit exceeded: max 100 requests per minute"
         case .httpError(let code, let message):
             return "HTTP \(code): \(message ?? "Unknown error")"
         }

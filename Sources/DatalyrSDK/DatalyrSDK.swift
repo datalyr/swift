@@ -122,9 +122,6 @@ public class DatalyrSDK {
     /// Set by a first-hour lookup timeout; consumed by startOwedTimeoutRetry(). Under preInitLock.
     private var owesTimeoutRetry = false
 
-    // App lifecycle monitoring
-    private var appStateObserver: NSObjectProtocol?
-    
     /// Internal (not private) so tests can drive an isolated instance; apps use `shared`.
     internal init() {
         setupNotificationObservers()
@@ -187,8 +184,6 @@ public class DatalyrSDK {
         
         // Initialize HTTP client with server-side API
         let httpConfig = HTTPClientConfig(
-            maxRetries: config.maxRetries,
-            retryDelay: config.retryDelay,
             timeout: config.timeout,
             apiKey: config.apiKey,
             workspaceId: config.workspaceId.isEmpty ? nil : config.workspaceId,
@@ -418,13 +413,6 @@ public class DatalyrSDK {
     internal func notifyDelegateOfError(_ error: DatalyrPlatformError, eventName: String? = nil) {
         DispatchQueue.main.async { [weak self] in
             self?.delegate?.datalyrDidFailToSendEvent(error, eventName: eventName)
-        }
-    }
-
-    /// Notify delegate of attribution data on the main thread
-    internal func notifyDelegateOfAttribution(_ attribution: AttributionData) {
-        DispatchQueue.main.async { [weak self] in
-            self?.delegate?.datalyrDidReceiveAttribution(attribution)
         }
     }
 
@@ -2862,69 +2850,6 @@ public class DatalyrSDK {
         }
     }
     
-    /// Merge deferred attribution data from platform SDKs into attribution manager
-    private func mergeDeferredAttribution(_ data: DeferredDeepLinkResult) async {
-        debugLog("Processing deferred deep link attribution", data: [
-            "source": data.source ?? "unknown",
-            "has_fbclid": data.fbclid != nil,
-            "has_ttclid": data.ttclid != nil
-        ])
-
-        var attributionData = getAttributionData()
-
-        if let fbclid = data.fbclid {
-            attributionData.fbclid = fbclid
-            debugLog("Captured fbclid from deferred deep link: \(fbclid)")
-        }
-        if let ttclid = data.ttclid {
-            attributionData.ttclid = ttclid
-            debugLog("Captured ttclid from deferred deep link: \(ttclid)")
-        }
-        if let utmSource = data.utmSource {
-            attributionData.utmSource = utmSource
-            attributionData.campaignSource = utmSource
-        }
-        if let utmMedium = data.utmMedium {
-            attributionData.utmMedium = utmMedium
-            attributionData.campaignMedium = utmMedium
-        }
-        if let utmCampaign = data.utmCampaign {
-            attributionData.utmCampaign = utmCampaign
-            attributionData.campaignName = utmCampaign
-        }
-        if let utmContent = data.utmContent {
-            attributionData.utmContent = utmContent
-            attributionData.campaignContent = utmContent
-        }
-        if let utmTerm = data.utmTerm {
-            attributionData.utmTerm = utmTerm
-            attributionData.campaignTerm = utmTerm
-        }
-        if let campaignId = data.campaignId {
-            attributionData.campaignId = campaignId
-        }
-        if let adsetId = data.adsetId {
-            attributionData.adsetId = adsetId
-        }
-        if let adId = data.adId {
-            attributionData.adId = adId
-        }
-        if let deepLinkUrl = data.url {
-            attributionData.deepLinkUrl = deepLinkUrl
-        }
-
-        await setAttributionData(attributionData)
-
-        // Track deferred attribution event
-        await track("$deferred_attribution", eventData: [
-            "source": data.source ?? "unknown",
-            "fbclid": data.fbclid ?? "",
-            "ttclid": data.ttclid ?? "",
-            "campaign_id": data.campaignId ?? "",
-            "deep_link_url": data.url ?? ""
-        ])
-    }
-
     /// Cleanup resources
     private func cleanup() {
         NotificationCenter.default.removeObserver(self)

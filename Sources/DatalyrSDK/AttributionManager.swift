@@ -591,53 +591,6 @@ internal class AttributionManager {
         debugLog("Attribution data cleared")
     }
     
-    /// Get attribution summary
-    func getAttributionSummary() -> (hasAttribution: Bool, isInstall: Bool, source: String, campaign: String, clickIds: [String]) {
-        let hasAttribution = attributionData.utmSource != nil || 
-                           attributionData.fbclid != nil || 
-                           attributionData.gclid != nil ||
-                           attributionData.lyr != nil
-        
-        // Resolved as an explicit ladder rather than a long mixed-type `??` chain:
-        // the ternaries each yield String?, and chaining them with `??` makes the Swift
-        // type-checker time out ("unable to type-check in reasonable time"). Same precedence.
-        let source: String
-        if let utmSource = attributionData.utmSource {
-            source = utmSource
-        } else if let campaignSource = attributionData.campaignSource {
-            source = campaignSource
-        } else if attributionData.fbclid != nil {
-            source = "facebook"
-        } else if attributionData.gclid != nil {
-            source = "google"
-        } else if attributionData.ttclid != nil {
-            source = "tiktok"
-        } else if attributionData.oppref != nil {
-            source = "openai"
-        } else {
-            source = "organic"
-        }
-        
-        let campaign = attributionData.utmCampaign ?? 
-                      attributionData.campaignName ?? 
-                      attributionData.dlCampaign ?? 
-                      "unknown"
-        
-        var clickIds: [String] = []
-        if let fbclid = attributionData.fbclid { clickIds.append("fbclid:\(fbclid)") }
-        if let gclid = attributionData.gclid { clickIds.append("gclid:\(gclid)") }
-        if let ttclid = attributionData.ttclid { clickIds.append("ttclid:\(ttclid)") }
-        if let oppref = attributionData.oppref { clickIds.append("oppref:\(oppref)") }
-        if let lyr = attributionData.lyr { clickIds.append("lyr:\(lyr)") }
-        
-        return (
-            hasAttribution: hasAttribution,
-            isInstall: isFirstLaunch,
-            source: source,
-            campaign: campaign,
-            clickIds: clickIds
-        )
-    }
 } 
 // MARK: - Deferred web→app lookup: request body, answer handling, scheduling
 

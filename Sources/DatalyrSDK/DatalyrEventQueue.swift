@@ -39,9 +39,7 @@ internal struct QueueConfig {
 /// Event queue for offline storage and batching
 internal class DatalyrEventQueue {
     private let httpClient: DatalyrHTTPClient
-    // var (was let): updateConfig() now actually applies the new config. Mutated only
-    // under queueLock so concurrent reads on the processing path see a consistent value.
-    private var config: QueueConfig
+    private let config: QueueConfig
     private let storage = DatalyrStorage.shared
     /// The queue on disk (under saveLock).
     private let store: QueueStore
@@ -318,20 +316,6 @@ internal class DatalyrEventQueue {
         saveLock.withLock { store.removeUnreadable() }
         persistQueue()
         debugLog("Event queue cleared")
-    }
-    
-    /// Update queue configuration
-    func updateConfig(_ newConfig: QueueConfig) {
-        // actually APPLY newConfig — the old body ignored its argument and just
-        // restarted the timer with the SAME (old) interval, so flush interval / batch size /
-        // retry budget never changed. Assign under the lock so the processing path sees it
-        // consistently, then restart the timer to pick up the new flush interval.
-        queueLock.withLock { config = newConfig }
-
-        stopFlushTimer()
-        startFlushTimer()
-
-        debugLog("Queue configuration updated")
     }
     
     /// Destroy the queue (cleanup)
@@ -711,13 +695,3 @@ public enum DatalyrQueueError: LocalizedError {
 }
 
 // MARK: - DispatchQueue Extension
-
-extension DispatchQueue {
-    func asyncTask(_ task: @escaping () async -> Void) {
-        self.async {
-            Task {
-                await task()
-            }
-        }
-    }
-} 

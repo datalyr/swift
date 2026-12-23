@@ -181,15 +181,12 @@ final class FullStackReviewTests: XCTestCase {
     // MARK: - FSR-31: 429 / 408 are retryable
 
     func testFSR31_429And408AreRetryable() {
-        let config = HTTPClientConfig(apiKey: "k")
-        let client = DatalyrHTTPClient(endpoint: "https://example.com", config: config)
-        // shouldRetry is private; assert via the public HTTPError classification the wire test
-        // already trusts: 429/408 retryable, other 4xx not. We exercise it through a tiny mirror.
-        XCTAssertTrue(client.isRetryableStatusForTest(429))
-        XCTAssertTrue(client.isRetryableStatusForTest(408))
-        XCTAssertTrue(client.isRetryableStatusForTest(503))
-        XCTAssertFalse(client.isRetryableStatusForTest(400))
-        XCTAssertFalse(client.isRetryableStatusForTest(404))
+        func disposition(_ status: Int) -> DeliveryDisposition { DatalyrHTTPClient.disposition(forStatus: status, retryAfter: nil) }
+        XCTAssertEqual(disposition(429), .throttled(after: nil))
+        XCTAssertEqual(disposition(408), .throttled(after: nil))
+        XCTAssertEqual(disposition(503), .retry(after: nil))
+        XCTAssertEqual(disposition(400), .rejected)
+        XCTAssertEqual(disposition(404), .refused)
     }
 
     // MARK: - FSR-84: queue init merges (does not overwrite) concurrently-enqueued events
@@ -223,17 +220,6 @@ final class FullStackReviewTests: XCTestCase {
                                     "both persisted and live events must be present after merge (FSR-84)")
         await queue.clear()
         QueueOnDisk.clear()
-    }
-
-    // MARK: - FSR-89: updateConfig actually applies the new config
-
-    func testFSR89_updateConfigDoesNotCrashAndApplies() {
-        let httpConfig = HTTPClientConfig(apiKey: "k")
-        let client = DatalyrHTTPClient(endpoint: "https://example.com", config: httpConfig)
-        let queue = DatalyrEventQueue(httpClient: client, config: QueueConfig(flushInterval: 30), startsNetworkMonitor: false)
-        // Latent API (no callers), but must apply without crashing now that config is var.
-        queue.updateConfig(QueueConfig(maxQueueSize: 7, batchSize: 2, flushInterval: 5, maxRetryCount: 1))
-        XCTAssertTrue(true)
     }
 
     // MARK: - TR-20a parity: iOS normalizes event names (spaces → underscores) like RN/web
