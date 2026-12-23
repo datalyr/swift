@@ -667,6 +667,21 @@ final class EventDeliveryRetryTests: XCTestCase {
         XCTAssertEqual(IngestStub.eventIds, (0..<10).map { "evt_\($0)" } + ["evt_11", "extra"])
     }
 
+    /// The same with a queue so small that all of it is being sent.
+    func testASmallFullQueueDoesNotSetAsideAnEventBeingSent() async throws {
+        IngestStub.handler = { _ in Thread.sleep(forTimeInterval: 0.2); return .status(200) }
+        let queue = await makeQueue(maxQueueSize: 3)
+        queue.setOnlineStatus(false)
+        for i in 0..<3 { await queue.enqueue(payload(id: "evt_\(i)")) }
+        queue.setOnlineStatus(true)
+        await waitForRequests(1)
+        await queue.enqueue(payload(id: "extra"))
+        await queue.flush()
+
+        XCTAssertEqual(QueueLedger.shared.deadLetterEntries().count, 0)
+        XCTAssertEqual(IngestStub.eventIds, ["evt_0", "evt_1", "evt_2", "extra"])
+    }
+
     /// Two events with one id (set by the app): the answer to the first says nothing about
     /// the second, which was not sent yet.
     func testTheAnswerToOneEventDoesNotRemoveAnotherWithTheSameId() async throws {
