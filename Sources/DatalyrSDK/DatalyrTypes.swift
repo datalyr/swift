@@ -154,8 +154,7 @@ public struct EventPayload: Codable {
     public let userProperties: [String: AnyCodable]?
 
     /// `deviceContext` is stored on disk (the persisted event queue) under its original
-    /// key `fingerprintData`, so queues written by any earlier release still decode and a
-    /// downgrade can still read a queue written by this one. On the network (the legacy
+    /// key `fingerprintData`, so events stored by any earlier release still decode. On the network (the legacy
     /// `useServerTracking: false` path, which posts this Codable payload as-is to a custom
     /// endpoint) it is sent under both `device_context` and `fingerprintData`. Decoding
     /// accepts both.
@@ -536,6 +535,8 @@ public struct QueuedEvent: Codable {
     /// while it has not. The queue keeps a refused event for a window from this time, then
     /// drops it (counted). Decodes as nil for entries persisted before the field existed.
     public var authRefusedSince: TimeInterval?
+    /// Place in the queue and name of its file (see QueueStore). Not part of the stored event.
+    internal var queueNumber = 0
 
     public init(payload: EventPayload, timestamp: TimeInterval = Date().timeIntervalSince1970, retryCount: Int = 0, replayCount: Int = 0) {
         self.payload = payload
@@ -696,12 +697,13 @@ public struct AnyCodable: Codable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         
-        if let intValue = try? container.decode(Int.self) {
+        // Strings first: most values are strings, and every wrong guess costs a thrown error.
+        if let stringValue = try? container.decode(String.self) {
+            value = stringValue
+        } else if let intValue = try? container.decode(Int.self) {
             value = intValue
         } else if let doubleValue = try? container.decode(Double.self) {
             value = doubleValue
-        } else if let stringValue = try? container.decode(String.self) {
-            value = stringValue
         } else if let boolValue = try? container.decode(Bool.self) {
             value = boolValue
         } else if let arrayValue = try? container.decode([AnyCodable].self) {

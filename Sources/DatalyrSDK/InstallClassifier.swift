@@ -192,7 +192,8 @@ enum DeviceInstallSignals {
             guard let root = fileManager.urls(for: directory, in: .userDomainMask).first,
                   let children = try? fileManager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey],
                                                                        options: [.skipsHiddenFiles]) else { continue }
-            urls.append(contentsOf: children.prefix(50))
+            // The SDK's own folder says nothing about the app.
+            urls.append(contentsOf: children.filter { $0.lastPathComponent != QueueStore.folderName }.prefix(50))
         }
         return urls
     }

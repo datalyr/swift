@@ -194,7 +194,7 @@ final class FullStackReviewTests: XCTestCase {
     func testFSR84_initializeQueueMergesPersistedAndLive() async {
         // Persist a fake backlog, then enqueue a live event BEFORE re-initializing, and assert
         // both survive (merge, not assign). Uses a fresh queue + clean keys.
-        await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
+        QueueOnDisk.clear()
         await DatalyrStorage.shared.removeValue(StorageKeys.deadLetterQueue)
 
         let persisted = [QueuedEvent(payload: EventPayload(
@@ -219,7 +219,7 @@ final class FullStackReviewTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(stats.queueSize, 2,
                                     "both persisted and live events must be present after merge (FSR-84)")
         await queue.clear()
-        await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
+        QueueOnDisk.clear()
     }
 
     // MARK: - FSR-89: updateConfig actually applies the new config

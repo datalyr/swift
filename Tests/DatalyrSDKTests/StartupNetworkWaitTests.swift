@@ -66,7 +66,7 @@ final class HungIngestStub: URLProtocol {
 final class StartupNetworkWaitTests: XCTestCase {
 
     private static let storageKeys = [
-        StorageKeys.eventQueue, "datalyr_app_install_tracked", StorageKeys.installClass,
+        "datalyr_app_install_tracked", StorageKeys.installClass,
         StorageKeys.existingUserInstall, StorageKeys.firstLaunchTime,
     ]
     private var savedProvider: (() async -> InstallSignals)!
@@ -83,6 +83,7 @@ final class StartupNetworkWaitTests: XCTestCase {
                            bundleNewerThanContainer: false, containerCreatedAt: now,
                            store: nil, currentBuild: "1", now: now)
         }
+        QueueOnDisk.clear()
         for key in Self.storageKeys { await DatalyrStorage.shared.removeValue(key) }
     }
 
@@ -90,6 +91,7 @@ final class StartupNetworkWaitTests: XCTestCase {
         DatalyrHTTPClient.protocolClassesForTesting = nil
         DatalyrSDK.installSignalsProvider = savedProvider
         HungIngestStub.reset()
+        QueueOnDisk.clear()
         for key in Self.storageKeys { await DatalyrStorage.shared.removeValue(key) }
         try await super.tearDown()
     }
@@ -118,7 +120,7 @@ final class StartupNetworkWaitTests: XCTestCase {
         XCTAssertLessThan(elapsed, 4.0, "initialize() waited \(String(format: "%.1f", elapsed)) s on the event endpoint")
 
         // Before initialize() returned, the start-up events were saved to the queue, in order.
-        let persisted = await DatalyrStorage.shared.getCodableArray(StorageKeys.eventQueue, type: QueuedEvent.self) ?? []
+        let persisted = QueueOnDisk.events()
         let persistedOurs = persisted.map(\.payload.eventName).filter { Self.ours.contains($0) }
         XCTAssertEqual(persistedOurs, ["startup_pre_init", "app_install"], "start-up events not saved before initialize() returned")
         let installMarker = await DatalyrStorage.shared.getString("datalyr_app_install_tracked")

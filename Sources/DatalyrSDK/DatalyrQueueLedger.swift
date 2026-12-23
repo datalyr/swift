@@ -15,6 +15,12 @@ internal final class QueueLedger {
 
     init() {}
 
+    /// Under the lock, and freeing what decoding the store leaves behind: with a full queue
+    /// this runs for every event, on threads that may not free it by themselves for a while.
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.withLock { autoreleasepool(invoking: body) }
+    }
+
     static func dropCountKey(_ reason: DatalyrEventQueue.DropReason) -> String {
         "dropped_events_\(reason.rawValue)"
     }
@@ -24,7 +30,7 @@ internal final class QueueLedger {
     /// Adds `n` to the stored count for `reason` and returns the new total.
     @discardableResult
     func countDrop(_ reason: DatalyrEventQueue.DropReason, _ n: Int = 1) -> Int {
-        lock.withLock {
+        locked {
             let key = Self.dropCountKey(reason)
             let total = Int(storage.getDoubleSync(key) ?? 0) + max(n, 0)
             storage.setDoubleSync(key, value: Double(total))
@@ -33,7 +39,7 @@ internal final class QueueLedger {
     }
 
     func dropCounts() -> [String: Int] {
-        lock.withLock {
+        locked {
             var out: [String: Int] = [:]
             for reason in DatalyrEventQueue.DropReason.allCases {
                 if let n = storage.getDoubleSync(Self.dropCountKey(reason)), n > 0 { out[reason.rawValue] = Int(n) }
@@ -49,7 +55,7 @@ internal final class QueueLedger {
     /// entries were dropped.
     @discardableResult
     func appendDeadLetter(_ event: QueuedEvent, capacity: Int, isCritical: (QueuedEvent) -> Bool) -> Int {
-        lock.withLock {
+        locked {
             var dl = storage.getCodableArraySync(StorageKeys.deadLetterQueue, type: QueuedEvent.self) ?? []
             dl.append(event)
             var overflow = 0
@@ -68,13 +74,13 @@ internal final class QueueLedger {
     }
 
     func deadLetterEntries() -> [QueuedEvent] {
-        lock.withLock { storage.getCodableArraySync(StorageKeys.deadLetterQueue, type: QueuedEvent.self) ?? [] }
+        locked { storage.getCodableArraySync(StorageKeys.deadLetterQueue, type: QueuedEvent.self) ?? [] }
     }
 
     /// Removes the entries with these event ids, keeping any added since they were read.
     func removeDeadLetters(eventIds: Set<String>) {
         guard !eventIds.isEmpty else { return }
-        lock.withLock {
+        locked {
             var dl = storage.getCodableArraySync(StorageKeys.deadLetterQueue, type: QueuedEvent.self) ?? []
             dl.removeAll { eventIds.contains($0.payload.eventId) }
             storage.setCodableArraySync(StorageKeys.deadLetterQueue, value: dl)

@@ -43,9 +43,15 @@ internal class DatalyrEventQueue {
     // under queueLock so concurrent reads on the processing path see a consistent value.
     private var config: QueueConfig
     private let storage = DatalyrStorage.shared
+    /// The queue on disk (under saveLock).
+    private let store: QueueStore
     private var queue: [QueuedEvent] = [] {
         didSet { revision += 1 }
     }
+    /// Queue numbers for the next event added at the end and at the front. Never used twice: a
+    /// number stands for one event in the store. Under queueLock.
+    private var nextNumber = 0
+    private var frontNumber = 0
     /// Counts changes of `queue`; under queueLock, like `queue` itself.
     private var revision = 0
     /// Held for the whole of a save, so saves run one after the other and a slower, older
@@ -130,7 +136,9 @@ internal class DatalyrEventQueue {
     /// the SDK; unit tests pass false and drive online/offline with setOnlineStatus().
     private let startsNetworkMonitor: Bool
 
-    init(httpClient: DatalyrHTTPClient, config: QueueConfig = QueueConfig(), startsNetworkMonitor: Bool = true) {
+    init(httpClient: DatalyrHTTPClient, config: QueueConfig = QueueConfig(), startsNetworkMonitor: Bool = true,
+         store: QueueStore = QueueStore()) {
+        self.store = store
         self.startsNetworkMonitor = startsNetworkMonitor
         self.httpClient = httpClient
         self.config = config
@@ -154,7 +162,7 @@ internal class DatalyrEventQueue {
     /// waits for the network; the returned task is that send (tests await it).
     @discardableResult
     func enqueue(_ payload: EventPayload) async -> Task<Void, Never>? {
-        let queuedEvent = QueuedEvent(payload: payload)
+        var queuedEvent = QueuedEvent(payload: payload)
         // A save made before the stored events are loaded would replace them.
         await waitForInitialization()
         var evicted: QueuedEvent? = nil
@@ -174,6 +182,8 @@ internal class DatalyrEventQueue {
                 debugLog("Queue full (\(config.maxQueueSize)); evicting \(removed.payload.eventName) → dead-letter")
             }
 
+            queuedEvent.queueNumber = nextNumber
+            nextNumber += 1
             queue.append(queuedEvent)
             debugLog("Event queued: \(payload.eventName) (queue size: \(queue.count))")
 
@@ -333,14 +343,17 @@ internal class DatalyrEventQueue {
 
     /// Initialize the queue by loading persisted events
     private func initializeQueue() async {
-        if let persistedQueue = storage.getCodableArraySync(StorageKeys.eventQueue, type: QueuedEvent.self) {
-            // enqueue() and clear() wait for this load, so `queue` is still empty here.
-            let count: Int = queueLock.withLock {
-                queue = persistedQueue
-                return queue.count
-            }
-            debugLog("Loaded \(count) events from storage")
+        // enqueue() and clear() wait for this load, so `queue` is still empty here.
+        let (stored, usedNumbers) = saveLock.withLock { (store.load(), store.usedNumbers) }
+        queueLock.withLock {
+            nextNumber = usedNumbers.upperBound + 1
+            frontNumber = usedNumbers.lowerBound - 1
+            if !stored.isEmpty { queue = stored }
         }
+        if !stored.isEmpty {
+            debugLog("Loaded \(stored.count) events from storage")
+        }
+        importQueueFromUserDefaults()
 
         // replay the dead-letter store ONCE per launch. deadLetter() previously only
         // wrote to StorageKeys.deadLetterQueue and nothing ever read it ("recoverable for
@@ -372,7 +385,7 @@ internal class DatalyrEventQueue {
                                            retryCount: 0, replayCount: event.replayCount + 1))
             }
             if !replays.isEmpty {
-                queueLock.withLock { queue = replays + queue }
+                queueLock.withLock { putInFront(replays) }
             }
             persistQueue()
             afterReplayPersistForTesting?()
@@ -386,6 +399,32 @@ internal class DatalyrEventQueue {
 
         startFlushTimer()
         startNetworkMonitor()
+    }
+
+    /// Adds events before the first one, in their order. Caller holds queueLock.
+    private func putInFront(_ events: [QueuedEvent]) {
+        guard !events.isEmpty else { return }
+        var numbered = events
+        for i in numbered.indices.reversed() {
+            numbered[i].queueNumber = frontNumber
+            frontNumber -= 1
+        }
+        queue = numbered + queue
+    }
+
+    /// Releases up to 2.4.0 kept the queue as one UserDefaults value. Its events are moved to
+    /// the new store once; the old value goes only after they are saved there, so a kill in
+    /// between leaves them in both places, never in neither.
+    private func importQueueFromUserDefaults() {
+        guard let old = storage.getCodableArraySync(StorageKeys.eventQueue, type: QueuedEvent.self) else { return }
+        queueLock.withLock {
+            let known = Set(queue.map { $0.payload.eventId })
+            putInFront(old.filter { !known.contains($0.payload.eventId) }) // known: moved before the kill
+        }
+        persistQueue()
+        let saved = saveLock.withLock { queueLock.withLock { savedRevision == revision } }
+        if saved { storage.removeValueSync(StorageKeys.eventQueue) }
+        debugLog("Moved \(old.count) event(s) from the previous queue storage")
     }
 
     /// Drive online/offline from real network reachability.
@@ -580,8 +619,7 @@ internal class DatalyrEventQueue {
             let (current, currentRevision) = queueLock.withLock { (queue, revision) }
             // Already saved by a call that got here first.
             guard currentRevision != savedRevision else { return }
-            storage.setCodableArraySync(StorageKeys.eventQueue, value: current)
-            savedRevision = currentRevision
+            if store.save(current) { savedRevision = currentRevision }
         }
     }
 

@@ -92,9 +92,10 @@ internal class DatalyrHTTPClient {
     private let endpoint: String
     private let config: HTTPClientConfig
     private let session: URLSession
-    private let rateLimiter = RateLimiter()
+    private let rateLimiter: RateLimiter
     
-    init(endpoint: String, config: HTTPClientConfig) {
+    init(endpoint: String, config: HTTPClientConfig, rateLimiter: RateLimiter = RateLimiter()) {
+        self.rateLimiter = rateLimiter
         // Use server-side API if flag is set (default to true for v1.0.0)
         self.endpoint = config.useServerTracking
             ? (endpoint.isEmpty ? "https://ingest.datalyr.com/track" : endpoint)

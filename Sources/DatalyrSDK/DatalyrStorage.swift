@@ -134,6 +134,10 @@ internal class DatalyrStorage: Storage {
         return userDefaults.object(forKey: prefixedKey) != nil ? userDefaults.double(forKey: prefixedKey) : nil
     }
 
+    func removeValueSync(_ key: String) {
+        userDefaults.removeObject(forKey: keyPrefix + key)
+    }
+
     func setDoubleSync(_ key: String, value: Double) {
         userDefaults.set(value, forKey: keyPrefix + key)
     }

@@ -107,7 +107,7 @@ final class EventDeliveryRetryTests: XCTestCase {
     }
 
     private func clearStorage() async {
-        await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
+        QueueOnDisk.clear()
         await DatalyrStorage.shared.removeValue(StorageKeys.deadLetterQueue)
         for reason in DatalyrEventQueue.DropReason.allCases {
             await DatalyrStorage.shared.removeValue(DatalyrEventQueue.dropCountKey(reason))
@@ -462,7 +462,7 @@ final class EventDeliveryRetryTests: XCTestCase {
         queue.setOnlineStatus(true)
         await queue.flush()
         XCTAssertEqual(IngestStub.eventIds, Array(ids.prefix(3)), "two delivered, the third failed, the batch stopped")
-        let persisted = await DatalyrStorage.shared.getCodableArray(StorageKeys.eventQueue, type: QueuedEvent.self) ?? []
+        let persisted = QueueOnDisk.events()
         XCTAssertEqual(queue.getStats().queueSize, 3)
         XCTAssertEqual(persisted.map { $0.payload.eventId }, Array(ids.suffix(3)), "delivered events are not re-queued")
         XCTAssertEqual(persisted.first?.retryCount, 1, "the failed event keeps its own record, not a new one")
@@ -532,7 +532,7 @@ final class EventDeliveryRetryTests: XCTestCase {
         // set it straight away; initializeQueue starts on a Task after init returns.
         let queue = DatalyrEventQueue(httpClient: client, config: QueueConfig(flushInterval: 3600), startsNetworkMonitor: false)
         queue.afterReplayPersistForTesting = {
-            let q = DatalyrStorage.shared.getCodableArraySync(StorageKeys.eventQueue, type: QueuedEvent.self) ?? []
+            let q = QueueOnDisk.events()
             let d = DatalyrStorage.shared.getCodableArraySync(StorageKeys.deadLetterQueue, type: QueuedEvent.self) ?? []
             seen.withLock {
                 inQueueAtHook = q.contains { $0.payload.eventId == "evt_replay_order" }
@@ -556,7 +556,7 @@ final class EventDeliveryRetryTests: XCTestCase {
         await DatalyrStorage.shared.setCodableArray(StorageKeys.deadLetterQueue, value: [event])
         let queue = await makeQueue()
         queue.setOnlineStatus(false)
-        let persisted = await DatalyrStorage.shared.getCodableArray(StorageKeys.eventQueue, type: QueuedEvent.self) ?? []
+        let persisted = QueueOnDisk.events()
         XCTAssertEqual(persisted.filter { $0.payload.eventId == "evt_both" }.count, 1)
     }
 
@@ -613,8 +613,8 @@ final class EventDeliveryRetryTests: XCTestCase {
         let start = Date()
         let send = await queue.enqueue(payload(id: "slow"))
         XCTAssertLessThan(Date().timeIntervalSince(start), 1)
-        let saved = await DatalyrStorage.shared.getCodableArray(StorageKeys.eventQueue, type: QueuedEvent.self)
-        XCTAssertEqual(saved?.map(\.payload.eventId), ["slow"])
+        let saved = QueueOnDisk.events()
+        XCTAssertEqual(saved.map(\.payload.eventId), ["slow"])
 
         await send?.value
         XCTAssertEqual(queue.getStats().queueSize, 0)
