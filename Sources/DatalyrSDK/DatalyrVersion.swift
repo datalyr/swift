@@ -13,7 +13,7 @@ import Foundation
 /// *host app's* version, not the SDK's.
 public enum DatalyrVersion {
     /// Semantic version of this SDK build. Must equal `DatalyrSDK.podspec`.
-    public static let current = "2.4.0"
+    public static let current = "2.5.0"
 
     /// Library identifier sent as `context.library`. The server recognises
     /// the platform by this exact string: do not change it here alone.

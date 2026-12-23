@@ -85,3 +85,13 @@ jobs:
           echo "Comparing with $TAG"
           touch .github/api-changes.txt
           swift package diagnose-api-breaking-changes "$TAG" --breakage-allowlist-path .github/api-changes.txt
+
+  # Apple's thread checker on the tests that use the SDK from many threads at once.
+  threads:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swift test --sanitize=thread --filter "SharedState|ThreadSafety|QueuePersistence|EventDeliveryRetry|IdentityProvisional"
