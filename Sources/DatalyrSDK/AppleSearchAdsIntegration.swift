@@ -18,7 +18,7 @@ public struct AppleSearchAdsAttribution: Codable {
     public let keywordId: Int?
     /// Two-letter country or region code. Apple calls it `countryOrRegion`.
     public let region: String?
-    public let adId: Int?
+    public private(set) var adId: Int?
 
     public init(
         attribution: Bool = false,
@@ -32,8 +32,7 @@ public struct AppleSearchAdsAttribution: Codable {
         clickDate: String? = nil,
         keyword: String? = nil,
         keywordId: Int? = nil,
-        region: String? = nil,
-        adId: Int? = nil
+        region: String? = nil
     ) {
         self.attribution = attribution
         self.orgId = orgId
@@ -47,7 +46,6 @@ public struct AppleSearchAdsAttribution: Codable {
         self.keyword = keyword
         self.keywordId = keywordId
         self.region = region
-        self.adId = adId
     }
 
     /// Apple's answer. It holds ids; the names are read in case Apple ever returns them.
@@ -64,9 +62,9 @@ public struct AppleSearchAdsAttribution: Codable {
             clickDate: json["clickDate"] as? String,
             keyword: json["keyword"] as? String,
             keywordId: json["keywordId"] as? Int,
-            region: json["countryOrRegion"] as? String,
-            adId: json["adId"] as? Int
+            region: json["countryOrRegion"] as? String
         )
+        adId = json["adId"] as? Int
     }
 
     enum CodingKeys: String, CodingKey {
