@@ -146,8 +146,9 @@ private func sanitizeJSONValue(_ value: Any) -> Any? {
     // JSON-native primitives pass through unchanged.
     if value is String || value is Bool { return value }
     if let v = value as? Int { return v }
-    if let v = value as? Double { return v }
-    if let v = value as? Float { return Double(v) }
+    // NaN and infinity have no JSON form: left out, like nil.
+    if let v = value as? Double { return v.isFinite ? v : nil }
+    if let v = value as? Float { return v.isFinite ? Double(v) : nil }
     if let v = value as? UInt { return Int(exactly: v) ?? Int(v & UInt(Int.max)) }
     // NSNumber (covers JSON-decoded numbers and bridged Int/Double) — keep numeric.
     if let v = value as? NSNumber { return v }

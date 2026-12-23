@@ -719,6 +719,12 @@ public struct AnyCodable: Codable {
         switch value {
         case let intValue as Int:
             try container.encode(intValue)
+        // NaN and infinity have no JSON form. Throwing here would stop the whole saved queue
+        // from being written, not just this value.
+        case let doubleValue as Double where !doubleValue.isFinite:
+            try container.encodeNil()
+        case let floatValue as Float where !floatValue.isFinite:
+            try container.encodeNil()
         case let doubleValue as Double:
             try container.encode(doubleValue)
         case let floatValue as Float:

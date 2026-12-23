@@ -290,6 +290,10 @@ internal class DatalyrHTTPClient {
         let requestBody: Data
         if config.useServerTracking {
             let serverPayload = transformForServerAPI(payload)
+            // data(withJSONObject:) raises an uncatchable exception for anything it cannot write.
+            guard JSONSerialization.isValidJSONObject(serverPayload) else {
+                throw HTTPError.unencodablePayload
+            }
             requestBody = try JSONSerialization.data(withJSONObject: serverPayload)
         } else {
             requestBody = try EventPayload.wireEncoder().encode(payload)
@@ -413,9 +417,11 @@ internal class DatalyrHTTPClient {
         // "\(value)" last-resort below and ships as a STRING. att_status (ATT status 0-3,
         // a UInt) was being sent as "0"/"3" instead of a number. Keep it numeric.
         if let v = value as? UInt { return Int(exactly: v) ?? Int(v & UInt(Int.max)) }
-        if let v = value as? Double { return v }
+        // NaN and infinity have no JSON form, and JSONSerialization answers them with an
+        // Objective-C exception Swift cannot catch: the property is left out instead.
+        if let v = value as? Double { return v.isFinite ? v : nil }
         if let v = value as? Bool { return v }
-        if let v = value as? Float { return Double(v) }
+        if let v = value as? Float { return v.isFinite ? Double(v) : nil }
         // Collections
         if let dict = value as? [String: Any] {
             return sanitizeForJSON(dict)
@@ -455,6 +461,7 @@ internal enum HTTPError: Error, LocalizedError {
     case authenticationFailed
     case rateLimitExceeded
     case httpError(Int, String?)
+    case unencodablePayload
     
     var errorDescription: String? {
         switch self {
@@ -468,6 +475,8 @@ internal enum HTTPError: Error, LocalizedError {
             return "Rate limit exceeded: max 100 requests per minute"
         case .httpError(let code, let message):
             return "HTTP \(code): \(message ?? "Unknown error")"
+        case .unencodablePayload:
+            return "Event data cannot be written as JSON"
         }
     }
 }
