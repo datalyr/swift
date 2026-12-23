@@ -131,7 +131,8 @@ internal func validateEventData(_ eventData: EventData?) -> Bool {
 /// the value-shape matches what actually ships on the wire. Used to keep
 /// JSONSerialization.data(withJSONObject:) from raising an uncatchable NSException
 /// for them. AnyCodable.encode, which the store uses, follows the same rules, so a property
-/// has the same type either way (ValueTypesTests compares the two). Values that can't be represented are dropped rather than crashing.
+/// has the same type either way (ValueTypesTests compares the two). Values that can't be
+/// represented are dropped rather than crashing.
 internal func sanitizeForJSONObject(_ dict: [String: Any]) -> [String: Any] {
     var result: [String: Any] = [:]
     for (key, value) in dict {
