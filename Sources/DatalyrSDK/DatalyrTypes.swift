@@ -739,7 +739,9 @@ public struct AnyCodable: Codable {
             try container.encode(urlValue.absoluteString)
         case let numberValue as NSNumber:
             // NSNumber can wrap bool, int, or double
-            if CFGetTypeID(numberValue) == CFBooleanGetTypeID() {
+            if !numberValue.doubleValue.isFinite {
+                try container.encodeNil() // CGFloat, Decimal
+            } else if CFGetTypeID(numberValue) == CFBooleanGetTypeID() {
                 try container.encode(numberValue.boolValue)
             } else if numberValue.doubleValue == Double(numberValue.intValue) {
                 try container.encode(numberValue.intValue)

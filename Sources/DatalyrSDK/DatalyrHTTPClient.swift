@@ -422,6 +422,7 @@ internal class DatalyrHTTPClient {
         if let v = value as? Double { return v.isFinite ? v : nil }
         if let v = value as? Bool { return v }
         if let v = value as? Float { return v.isFinite ? Double(v) : nil }
+        if let v = value as? NSNumber, !v.doubleValue.isFinite { return nil } // CGFloat, Decimal
         // Collections
         if let dict = value as? [String: Any] {
             return sanitizeForJSON(dict)
