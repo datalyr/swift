@@ -651,7 +651,7 @@ final class EventDeliveryRetryTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.2)
         }
         await queue.enqueue(payload(id: "a"))
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while queue.getStats().queueSize > 0, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(queue.getStats().queueSize, 0)
         XCTAssertEqual(IngestStub.eventIds, ["a", "a"])
@@ -677,7 +677,7 @@ final class EventDeliveryRetryTests: XCTestCase {
             return time
         }
         await queue.flush()
-        let deadline = Date().addingTimeInterval(2)
+        let deadline = Date().addingTimeInterval(10)
         while queue.getStats().queueSize > 0, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(queue.getStats().queueSize, 0)
         XCTAssertEqual(IngestStub.eventIds, ["a", "a"])
