@@ -795,19 +795,23 @@ final class IdentityProvisionalTests: XCTestCase {
         sdk.syncRevenueCatAttributes { rc.value.append($0) }
         await drainMain()
 
-        EmailLookupStub.delay = 0.5
+        EmailLookupStub.delay = 1.5
         EmailLookupStub.enqueue([
             "found": true,
             "attribution": ["visitor_id": "web-visitor-old", "fbclid": "FB_OLD_USER"],
         ])
+        let sendsBeforeIdentify = SlowIngestStub.started
         let identifyTask = Task { await sdk.identify("user-old", properties: ["email": "old@example.com"]) }
 
-        // Lookup in flight → from now on ingest sends stall; the next send is the bridge event.
+        // Lookup in flight and `$identify` sent (it goes out in the background, so it can start
+        // after the lookup) → from now on ingest sends stall; the next send is the bridge event.
         var deadline = Date().addingTimeInterval(5)
-        while EmailLookupStub.count == 0 && Date() < deadline {
+        while (EmailLookupStub.count == 0 || SlowIngestStub.started == sendsBeforeIdentify) && Date() < deadline {
             try? await Task.sleep(nanoseconds: 5_000_000)
         }
         XCTAssertEqual(EmailLookupStub.count, 1)
+        XCTAssertGreaterThan(SlowIngestStub.started, sendsBeforeIdentify, "$identify was sent")
+        XCTAssertFalse(events.value.contains { $0.0 == "$web_attribution_matched" }, "the match is not in yet")
         let sendsBefore = SlowIngestStub.started
         SlowIngestStub.delay = 3
         deadline = Date().addingTimeInterval(5)
