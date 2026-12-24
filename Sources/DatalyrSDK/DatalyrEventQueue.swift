@@ -66,6 +66,8 @@ internal class DatalyrEventQueue {
     // dispatch-source timer on processingQueue fires regardless of any run loop.
     private var flushTimer: DispatchSourceTimer?
     private var _isProcessing = false
+    /// Something asked to send while a send was in progress.
+    private var _askedToSend = false
     /// Queue numbers of the batch being sent.
     private var _sending: Set<Int> = []
     private var _isOnline = true
@@ -479,6 +481,7 @@ internal class DatalyrEventQueue {
     private func processQueue() async {
         // Atomic check-and-set to prevent concurrent processing
         let canProcess: Bool = queueLock.withLock {
+            if _isProcessing { _askedToSend = true }
             guard !_isProcessing && !queue.isEmpty else { return false }
             _isProcessing = true
             return true
@@ -500,11 +503,15 @@ internal class DatalyrEventQueue {
         var madeProgress = true
         while true {
             let current = now()
+            var sendNext = false
             // "Nothing left" and "no longer sending" are decided together: an event added in
-            // between would be left for the flush timer.
+            // between would be left for the flush timer. So would the events of a retry that
+            // came during this send, so look once more (the wait may be over by now).
             let finished: [CheckedContinuation<Void, Never>]? = queueLock.withLock {
                 let gateOpen = current >= _retryNotBefore || current < _retryGateSetAt
-                if madeProgress && _isOnline && !queue.isEmpty && gateOpen { return nil }
+                sendNext = madeProgress && _isOnline && !queue.isEmpty && gateOpen
+                if sendNext { return nil }
+                if _askedToSend { _askedToSend = false; return nil }
                 _isProcessing = false
                 defer { sendWaiters = [] }
                 return sendWaiters
@@ -513,7 +520,7 @@ internal class DatalyrEventQueue {
                 finished.forEach { $0.resume() }
                 return
             }
-            madeProgress = await processQueueInternal() > 0
+            madeProgress = sendNext ? await processQueueInternal() > 0 : true
         }
     }
     

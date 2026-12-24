@@ -641,6 +641,54 @@ final class EventDeliveryRetryTests: XCTestCase {
         XCTAssertFalse(queue.getStats().isProcessing)
     }
 
+    /// A retry that starts the moment it is planned still sends: it must not find the queue
+    /// "still sending" and leave the event for the flush timer.
+    func testARetryThatStartsAtOnceIsNotMissed() async throws {
+        IngestStub.script([.status(503, headers: ["Retry-After": "0"])])
+        let queue = await makeQueue()
+        queue.scheduleRetry = { [weak queue] _ in
+            Task { await queue?.flush() }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        await queue.enqueue(payload(id: "a"))
+        let deadline = Date().addingTimeInterval(10)
+        while queue.getStats().queueSize > 0, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(queue.getStats().queueSize, 0)
+        XCTAssertEqual(IngestStub.eventIds, ["a", "a"])
+    }
+
+    /// The same when something else (a new event) starts sending just as the wait ends: it read
+    /// the clock before the end of the wait, the retry came after it.
+    func testARetryDuringAnotherCheckOfTheWaitIsNotMissed() async throws {
+        IngestStub.script([.status(503)])
+        let queue = await makeQueue()
+        await queue.enqueue(payload(id: "a"))?.value
+        XCTAssertEqual(queue.getStats().queueSize, 1)
+
+        let clock = self.clock, waitEnds = queue.retryNotBefore
+        let armed = Counter()
+        queue.now = { [weak queue] in
+            let time = clock.now
+            if armed.next() == 1 {
+                clock.set(waitEnds + 0.001)
+                Task { await queue?.flush() }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
+            return time
+        }
+        await queue.flush()
+        let deadline = Date().addingTimeInterval(10)
+        while queue.getStats().queueSize > 0, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertEqual(queue.getStats().queueSize, 0)
+        XCTAssertEqual(IngestStub.eventIds, ["a", "a"])
+    }
+
+    private final class Counter {
+        private let lock = NSLock()
+        private var count = 0
+        func next() -> Int { lock.withLock { count += 1; return count } }
+    }
+
     /// An event added just as a send ends is sent too, not left for the flush timer (an hour
     /// away in this test).
     func testEventsAddedWhileASendEndsAreNotLeftBehind() async throws {
