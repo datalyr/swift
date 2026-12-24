@@ -39,16 +39,35 @@ internal struct QueueConfig {
 /// Event queue for offline storage and batching
 internal class DatalyrEventQueue {
     private let httpClient: DatalyrHTTPClient
-    // var (was let): updateConfig() now actually applies the new config. Mutated only
-    // under queueLock so concurrent reads on the processing path see a consistent value.
-    private var config: QueueConfig
+    private let config: QueueConfig
     private let storage = DatalyrStorage.shared
-    private var queue: [QueuedEvent] = []
+    /// The queue on disk (under saveLock).
+    private let store: QueueStore
+    private var queue: [QueuedEvent] = [] {
+        didSet { revision += 1 }
+    }
+    /// Queue numbers for the next event added at the end and at the front. Never used twice: a
+    /// number stands for one event in the store. Under queueLock.
+    private var nextNumber = 0
+    private var frontNumber = 0
+    /// Counts changes of `queue`; under queueLock, like `queue` itself.
+    private var revision = 0
+    /// Held for the whole of a save, so saves run one after the other and a slower, older
+    /// one can never replace a newer one. Taken before queueLock, never inside it.
+    private let saveLock = NSLock()
+    /// The `revision` on disk (under saveLock).
+    private var savedRevision = 0
+    /// Removes the other copy of events that were moved into the queue. Runs right after the
+    /// next save that works, so a full disk or a kill leaves two copies, never none (under
+    /// saveLock).
+    private var onceSaved: [() -> Void] = []
     // DispatchSourceTimer (not Timer): the queue initializes on a cooperative-pool Task with
     // no running RunLoop, so a Timer.scheduledTimer registered there would NEVER fire. A
     // dispatch-source timer on processingQueue fires regardless of any run loop.
     private var flushTimer: DispatchSourceTimer?
     private var _isProcessing = false
+    /// Queue numbers of the batch being sent.
+    private var _sending: Set<Int> = []
     private var _isOnline = true
 
     // Drives _isOnline from real connectivity so the offline queue actually holds events
@@ -65,6 +84,9 @@ internal class DatalyrEventQueue {
     // (seconds since 1970). `_consecutiveFailures` drives the doubling backoff and is reset
     // by any delivered event. Both under queueLock.
     private var _retryNotBefore: TimeInterval = 0
+    /// When `_retryNotBefore` was set. A clock now earlier than this was moved back, so the
+    /// wait can no longer be measured and is over.
+    private var _retryGateSetAt: TimeInterval = 0
     private var _consecutiveFailures = 0
     /// Dead-letter store and drop counts, serialized process-wide (see QueueLedger).
     var ledger = QueueLedger.shared
@@ -72,10 +94,14 @@ internal class DatalyrEventQueue {
     /// Longest wait between attempts.
     static let maxBackoff: TimeInterval = 300
     /// How long an event refused with 401, 403 or 404 is kept and retried (a revoked key
-    /// being fixed, or a 404 from an edge misroute: ingest itself never answers 404).
+    /// being fixed, or a 404 from a misroute: the server itself never answers 404).
     static let refusalWindow: TimeInterval = 600
     /// Dead-letter store capacity.
     static let maxDeadLetter = 100
+    /// Room on disk and in memory per place in the queue. An event can be larger than this,
+    /// so the queue is also limited by its total size, not only by its number of events.
+    static let bytesPerEvent = 32 * 1024
+    static let minQueueBytes = 1_000_000
 
     /// Drop reasons (keys of QueueStats.droppedEventsByReason).
     enum DropReason: String, CaseIterable {
@@ -118,7 +144,9 @@ internal class DatalyrEventQueue {
     /// the SDK; unit tests pass false and drive online/offline with setOnlineStatus().
     private let startsNetworkMonitor: Bool
 
-    init(httpClient: DatalyrHTTPClient, config: QueueConfig = QueueConfig(), startsNetworkMonitor: Bool = true) {
+    init(httpClient: DatalyrHTTPClient, config: QueueConfig = QueueConfig(), startsNetworkMonitor: Bool = true,
+         store: QueueStore = QueueStore()) {
+        self.store = store
         self.startsNetworkMonitor = startsNetworkMonitor
         self.httpClient = httpClient
         self.config = config
@@ -138,9 +166,13 @@ internal class DatalyrEventQueue {
 
         // MARK: - Public Methods
     
-    /// Add an event to the queue
-    func enqueue(_ payload: EventPayload) async {
-        let queuedEvent = QueuedEvent(payload: payload)
+    /// Saves an event and returns. Sending happens in the background, so the caller never
+    /// waits for the network; the returned task is that send (tests await it).
+    @discardableResult
+    func enqueue(_ payload: EventPayload) async -> Task<Void, Never>? {
+        var queuedEvent = QueuedEvent(payload: payload)
+        // A save made before the stored events are loaded would replace them.
+        await waitForInitialization()
         var evicted: QueuedEvent? = nil
 
         // Add to queue under lock
@@ -152,12 +184,17 @@ internal class DatalyrEventQueue {
                 // NON-critical event instead (keep revenue/conversion events), and dead-letter
                 // the evicted one so it's replayed on the next launch rather than lost forever.
                 // All-critical → evict the oldest (still dead-lettered, capped at 100).
-                let idx = queue.firstIndex(where: { !Self.isCriticalEvent($0) }) ?? 0
-                let removed = queue.remove(at: idx)
-                evicted = removed
-                debugLog("Queue full (\(config.maxQueueSize)); evicting \(removed.payload.eventName) → dead-letter")
+                // An event being sent now stays: set aside, it would be sent twice.
+                // If all of them are being sent, the queue is one longer until they are gone.
+                if let idx = indexToEvict() {
+                    let removed = queue.remove(at: idx)
+                    evicted = removed
+                    debugLog("Queue full (\(config.maxQueueSize)); evicting \(removed.payload.eventName) → dead-letter")
+                }
             }
 
+            queuedEvent.queueNumber = nextNumber
+            nextNumber += 1
             queue.append(queuedEvent)
             debugLog("Event queued: \(payload.eventName) (queue size: \(queue.count))")
 
@@ -171,12 +208,42 @@ internal class DatalyrEventQueue {
         }
 
         // Persist to storage (outside lock)
-        await persistQueue()
+        persistQueue()
+        await makeRoomForLargeEvents()
 
-        // Try to flush immediately if online
-        if shouldFlush {
-            await processQueue()
+        // Send right away if online
+        guard shouldFlush else { return nil }
+        return Task { [weak self] in await self?.processQueue() }
+    }
+
+    /// The oldest event that is not being sent, revenue and installs last. Under queueLock.
+    private func indexToEvict() -> Int? {
+        queue.firstIndex(where: { !_sending.contains($0.queueNumber) && !Self.isCriticalEvent($0) })
+            ?? queue.firstIndex(where: { !_sending.contains($0.queueNumber) })
+    }
+
+    /// Sets the oldest events aside while the queue takes more room than it may.
+    private func makeRoomForLargeEvents() async {
+        let limit = max(config.maxQueueSize * Self.bytesPerEvent, Self.minQueueBytes)
+        let evicted: [QueuedEvent] = saveLock.withLock {
+            guard store.totalSize > limit else { return [] }
+            return queueLock.withLock {
+                var bytes = queue.reduce(0) { $0 + (store.sizes[$1.queueNumber] ?? 0) }
+                var out: [QueuedEvent] = []
+                while bytes > limit, queue.count > 1, let idx = indexToEvict() {
+                    let event = queue.remove(at: idx)
+                    bytes -= store.sizes[event.queueNumber] ?? 0
+                    out.append(event)
+                }
+                return out
+            }
         }
+        guard !evicted.isEmpty else { return }
+        debugLog("Queue over \(limit) bytes; evicting \(evicted.count) event(s) → dead-letter")
+        for event in evicted {
+            await deadLetter(event, reason: DatalyrQueueError.evicted(queueSize: config.maxQueueSize))
+        }
+        persistQueue()
     }
 
     /// revenue/conversion events protected from queue-overflow eviction — the offline
@@ -184,7 +251,7 @@ internal class DatalyrEventQueue {
     /// on the canonical revenue event names or any value/revenue-bearing eventData.
     private static func isCriticalEvent(_ event: QueuedEvent) -> Bool {
         let name = event.payload.eventName.lowercased()
-        // Track-3 review P2: `app_install` carries no value/revenue key, so it was classified
+        // `app_install` carries no value/revenue key, so it was classified
         // NON-critical and could be evicted from a large first-launch offline backlog (then
         // pushed out of deadLetter's suffix(100)) — permanently losing install attribution, the
         // exact loss the overflow guard targets. Protect the install family alongside revenue events.
@@ -219,10 +286,27 @@ internal class DatalyrEventQueue {
         return Task { [weak self] in await self?.processQueue() }
     }
 
-    /// Manually flush the queue
+    /// Sends what is queued and returns when that is done, or when sending has to wait
+    /// (offline, or a pause after a failed send). A send already under way is waited for: the
+    /// app asks for background time until flush() returns.
     func flush() async {
         debugLog("Manual flush requested")
+        await waitForInitialization()
         await processQueue()
+        await waitForSendInProgress()
+    }
+
+    /// Resumed when the send in progress ends. Under queueLock.
+    private var sendWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private func waitForSendInProgress() async {
+        await withCheckedContinuation { continuation in
+            let sending: Bool = queueLock.withLock {
+                if _isProcessing { sendWaiters.append(continuation) }
+                return _isProcessing
+            }
+            if !sending { continuation.resume() }
+        }
     }
     
     /// Set online/offline status
@@ -262,23 +346,11 @@ internal class DatalyrEventQueue {
 
     /// Clear the queue
     func clear() async {
+        await waitForInitialization()
         queueLock.withLock { queue.removeAll() }
-        await storage.removeValue(StorageKeys.eventQueue)
+        saveLock.withLock { store.removeUnreadable() }
+        persistQueue()
         debugLog("Event queue cleared")
-    }
-    
-    /// Update queue configuration
-    func updateConfig(_ newConfig: QueueConfig) {
-        // actually APPLY newConfig — the old body ignored its argument and just
-        // restarted the timer with the SAME (old) interval, so flush interval / batch size /
-        // retry budget never changed. Assign under the lock so the processing path sees it
-        // consistently, then restart the timer to pick up the new flush interval.
-        queueLock.withLock { config = newConfig }
-
-        stopFlushTimer()
-        startFlushTimer()
-
-        debugLog("Queue configuration updated")
     }
     
     /// Destroy the queue (cleanup)
@@ -287,33 +359,30 @@ internal class DatalyrEventQueue {
         pathMonitor.cancel()
 
         // Save current queue state
-        Task {
-            await persistQueue()
-        }
+        persistQueue()
 
         debugLog("Event queue destroyed")
     }
     
     // MARK: - Private Methods
 
-    /// Dead-letter replay bounds (kept in lockstep with the RN SDK's event-queue.ts).
+    /// Dead-letter replay bounds (the same as in the React Native SDK).
     static let maxDeadLetterReplays = 3
     static let maxDeadLetterAge: TimeInterval = 7 * 24 * 60 * 60
 
     /// Initialize the queue by loading persisted events
     private func initializeQueue() async {
-        if let persistedQueue = await storage.getCodableArray(StorageKeys.eventQueue, type: QueuedEvent.self) {
-            let count = queueLock.withLock {
-                // PREPEND the persisted backlog instead of overwriting `queue`. The
-                // queue's init Task races SDK.initialize, which can enqueue events (pre-init
-                // backlog, app_install, session_start) before this load runs; a wholesale
-                // `queue = persistedQueue` would silently drop those — and the next persistQueue()
-                // would make the loss permanent. Merge preserves both, persisted-first (oldest).
-                queue = persistedQueue + queue
-                return queue.count
-            }
-            debugLog("Loaded \(count) events from storage")
+        // enqueue() and clear() wait for this load, so `queue` is still empty here.
+        let (stored, usedNumbers) = saveLock.withLock { (store.load(), store.usedNumbers) }
+        queueLock.withLock {
+            nextNumber = usedNumbers.upperBound + 1
+            frontNumber = usedNumbers.lowerBound - 1
+            if !stored.isEmpty { queue = stored }
         }
+        if !stored.isEmpty {
+            debugLog("Loaded \(stored.count) events from storage")
+        }
+        importQueueFromUserDefaults()
 
         // replay the dead-letter store ONCE per launch. deadLetter() previously only
         // wrote to StorageKeys.deadLetterQueue and nothing ever read it ("recoverable for
@@ -325,17 +394,20 @@ internal class DatalyrEventQueue {
         // maxDeadLetterAge are dropped for good — a permanently-rejected payload (400/413)
         // would otherwise loop through dead-letter → replay → dead-letter on every launch.
         //
-        // Order (review): the replayed events are saved in the queue FIRST and only
+        // Order: the replayed events are saved in the queue FIRST and only
         // then removed from the dead-letter store, so a kill in between leaves them in both
         // places (sent once more, deduplicated by event id on the server), never in neither.
-        let dead = ledger.deadLetterEntries()
+        var dead = ledger.deadLetterEntries()
         if !dead.isEmpty {
             let now = Date().timeIntervalSince1970
             var replays: [QueuedEvent] = []
             var dropped = 0
             let queuedIds: Set<String> = queueLock.withLock { Set(queue.map { $0.payload.eventId }) }
+            // In both places (earlier kill): the queue has it on disk, so this copy goes now.
+            // Later it could be mistaken for one that was set aside again in the meantime.
+            ledger.removeDeadLetters(dead.filter { queuedIds.contains($0.payload.eventId) })
+            dead.removeAll { queuedIds.contains($0.payload.eventId) }
             for event in dead {
-                if queuedIds.contains(event.payload.eventId) { continue } // already queued (earlier kill)
                 let age = now - event.timestamp
                 if event.replayCount >= Self.maxDeadLetterReplays || age > Self.maxDeadLetterAge {
                     dropped += 1
@@ -345,20 +417,46 @@ internal class DatalyrEventQueue {
                                            retryCount: 0, replayCount: event.replayCount + 1))
             }
             if !replays.isEmpty {
-                queueLock.withLock { queue = replays + queue }
+                queueLock.withLock { putInFront(replays) }
             }
-            await persistQueue()
-            afterReplayPersistForTesting?()
-            if dropped > 0 {
-                ledger.countDrop(.deadLetterExpired, dropped)
-                errorLog("Dropped \(dropped) undeliverable dead-letter event(s) (replayed \(Self.maxDeadLetterReplays)× or older than 7 days)")
+            persistQueue { [dead, ledger, afterReplayPersistForTesting] in
+                afterReplayPersistForTesting?()
+                if dropped > 0 {
+                    ledger.countDrop(.deadLetterExpired, dropped)
+                    errorLog("Dropped \(dropped) undeliverable dead-letter event(s) (replayed \(Self.maxDeadLetterReplays)× or older than 7 days)")
+                }
+                ledger.removeDeadLetters(dead)
             }
-            ledger.removeDeadLetters(eventIds: Set(dead.map { $0.payload.eventId }))
             debugLog("Replayed \(replays.count) dead-letter event(s) for one more delivery attempt")
         }
 
         startFlushTimer()
         startNetworkMonitor()
+    }
+
+    /// Adds events before the first one, in their order. Caller holds queueLock.
+    private func putInFront(_ events: [QueuedEvent]) {
+        guard !events.isEmpty else { return }
+        var numbered = events
+        for i in numbered.indices.reversed() {
+            numbered[i].queueNumber = frontNumber
+            frontNumber -= 1
+        }
+        queue = numbered + queue
+    }
+
+    /// Releases up to 2.4.0 kept the queue as one UserDefaults value. Its events are moved to
+    /// the new store once; the old value goes only after they are saved there.
+    private func importQueueFromUserDefaults() {
+        guard let old = storage.getCodableArraySync(StorageKeys.eventQueue, type: QueuedEvent.self) else { return }
+        queueLock.withLock {
+            // Already here: moved by a launch that was killed half-way. Taken again, in order.
+            let ids = Set(old.map { $0.payload.eventId })
+            queue.removeAll { ids.contains($0.payload.eventId) }
+            putInFront(old)
+        }
+        persistQueue { [storage] in storage.removeValueSync(StorageKeys.eventQueue) }
+        debugLog("Moved \(old.count) event(s) from the previous queue storage")
     }
 
     /// Drive online/offline from real network reachability.
@@ -399,15 +497,24 @@ internal class DatalyrEventQueue {
         // retry. Counts removals directly rather than comparing before/after queue length:
         // an enqueue landing mid-batch used to make `after >= before` true and stop the drain
         // even though the batch had delivered fine.
+        var madeProgress = true
         while true {
             let current = now()
-            let hasWork = queueLock.withLock { _isOnline && !queue.isEmpty && current >= _retryNotBefore }
-            guard hasWork else { break }
-            let removed = await processQueueInternal()
-            if removed == 0 { break }
+            // "Nothing left" and "no longer sending" are decided together: an event added in
+            // between would be left for the flush timer.
+            let finished: [CheckedContinuation<Void, Never>]? = queueLock.withLock {
+                let gateOpen = current >= _retryNotBefore || current < _retryGateSetAt
+                if madeProgress && _isOnline && !queue.isEmpty && gateOpen { return nil }
+                _isProcessing = false
+                defer { sendWaiters = [] }
+                return sendWaiters
+            }
+            if let finished = finished {
+                finished.forEach { $0.resume() }
+                return
+            }
+            madeProgress = await processQueueInternal() > 0
         }
-
-        queueLock.withLock { _isProcessing = false }
     }
     
     /// Internal queue processing logic. Returns the number of events removed from the queue
@@ -425,7 +532,9 @@ internal class DatalyrEventQueue {
         // Get events to process (up to batch size)
         let eventsToProcess: [QueuedEvent] = queueLock.withLock {
             let batchSize = min(config.batchSize, queue.count)
-            return Array(queue.prefix(batchSize))
+            let batch = Array(queue.prefix(batchSize))
+            _sending = Set(batch.map(\.queueNumber))
+            return batch
         }
 
         var removed: [QueuedEvent] = []
@@ -453,9 +562,11 @@ internal class DatalyrEventQueue {
 
             case .refused:
                 var event = queuedEvent
-                let since = event.authRefusedSince ?? now()
+                let current = now()
+                // A time in the future was stored before the clock was moved back: start again.
+                let since = event.authRefusedSince.flatMap { $0 <= current ? $0 : nil } ?? current
                 event.authRefusedSince = since
-                if now() - since >= Self.refusalWindow {
+                if current - since >= Self.refusalWindow {
                     errorLog("Event refused (HTTP \(response.statusCode)) for \(Int(Self.refusalWindow / 60)) minutes; dropped: \(queuedEvent.payload.eventName)")
                     ledger.countDrop(.refused)
                     removed.append(queuedEvent)
@@ -491,21 +602,24 @@ internal class DatalyrEventQueue {
 
         // Apply the outcome under the lock.
         let delay: TimeInterval? = queueLock.withLock {
-            if let updated = updated, let index = queue.firstIndex(where: { $0.payload.eventId == updated.payload.eventId }) {
+            if let updated = updated, let index = queue.firstIndex(where: { $0.queueNumber == updated.queueNumber }) {
                 queue[index] = updated
             }
-            let ids = Set(removed.map { $0.payload.eventId })
-            if !ids.isEmpty { queue.removeAll { ids.contains($0.payload.eventId) } }
+            let numbers = Set(removed.map(\.queueNumber))
+            if !numbers.isEmpty { queue.removeAll { numbers.contains($0.queueNumber) } }
+            _sending = []
             guard paused else { return nil }
             if countsAsFailure { _consecutiveFailures += 1 }
             let wait = waitHint.map { Self.retryAfterWait($0) }
                 ?? Self.backoff(failures: max(_consecutiveFailures, 1), base: config.retryBaseDelay)
-            _retryNotBefore = now() + wait
+            let current = now()
+            _retryGateSetAt = current
+            _retryNotBefore = current + wait
             return wait
         }
 
         if !removed.isEmpty || updated != nil {
-            await persistQueue()
+            persistQueue()
         }
         if let delay = delay {
             debugLog("Delivery paused for \(String(format: "%.1f", delay))s")
@@ -534,10 +648,20 @@ internal class DatalyrEventQueue {
 
     static func dropCountKey(_ reason: DropReason) -> String { QueueLedger.dropCountKey(reason) }
 
-    /// Persist queue to storage
-    private func persistQueue() async {
-        let currentQueue = queueLock.withLock { queue }
-        await storage.setCodableArray(StorageKeys.eventQueue, value: currentQueue)
+    /// Persist queue to storage. `then` runs once the queue as it is now is saved: right
+    /// away, or after a later save if this one fails.
+    private func persistQueue(then: (() -> Void)? = nil) {
+        saveLock.withLock {
+            if let then = then { onceSaved.append(then) }
+            let (current, currentRevision) = queueLock.withLock { (queue, revision) }
+            // Otherwise already saved by a call that got here first.
+            if currentRevision != savedRevision {
+                guard store.save(current) else { return }
+                savedRevision = currentRevision
+            }
+            onceSaved.forEach { $0() }
+            onceSaved = []
+        }
     }
 
     /// Park a retry-exhausted event in a capped dead-letter store instead of silently
@@ -547,9 +671,10 @@ internal class DatalyrEventQueue {
     private func deadLetter(_ event: QueuedEvent, reason: Error) async {
         // Over capacity: the oldest non-critical entry goes first (a purchase or install
         // outlives analytics events), and every drop is counted — all under the ledger lock.
-        let overflow = ledger.appendDeadLetter(event, capacity: Self.maxDeadLetter, isCritical: Self.isCriticalEvent)
+        let overflow = ledger.appendDeadLetter(event, capacity: Self.maxDeadLetter,
+                                               maxBytes: Self.maxDeadLetter * Self.bytesPerEvent, isCritical: Self.isCriticalEvent)
         if overflow > 0 {
-            errorLog("Dead-letter store full (\(Self.maxDeadLetter)); dropped \(overflow) event(s)")
+            errorLog("Dead-letter store full; dropped \(overflow) event(s)")
         }
         onDeadLetter?(event, reason)
     }
@@ -607,15 +732,3 @@ public enum DatalyrQueueError: LocalizedError {
         }
     }
 }
-
-// MARK: - DispatchQueue Extension
-
-extension DispatchQueue {
-    func asyncTask(_ task: @escaping () async -> Void) {
-        self.async {
-            Task {
-                await task()
-            }
-        }
-    }
-} 

@@ -83,6 +83,10 @@ internal func validateEventName(_ eventName: String) -> Bool {
     return eventName.rangeOfCharacter(from: validCharacterSet.inverted) == nil
 }
 
+/// Largest event data in bytes of JSON, the same as in the React Native SDK. The server
+/// refuses larger events.
+internal let maxEventDataBytes = 200_000
+
 /// Validate event data
 internal func validateEventData(_ eventData: EventData?) -> Bool {
     guard let eventData = eventData else { return true }
@@ -109,9 +113,8 @@ internal func validateEventData(_ eventData: EventData?) -> Bool {
     // Check data size (approximate)
     do {
         let jsonData = try JSONSerialization.data(withJSONObject: jsonSafe)
-        // Limit to 32KB per event
-        guard jsonData.count <= 32 * 1024 else {
-            errorLog("Event data too large: \(jsonData.count) bytes (max 32KB)")
+        guard jsonData.count <= maxEventDataBytes else {
+            errorLog("Event data too large: \(jsonData.count) bytes (max \(maxEventDataBytes))")
             return false
         }
     } catch {
@@ -127,7 +130,9 @@ internal func validateEventData(_ eventData: EventData?) -> Bool {
 /// dictionary. Mirrors AnyCodable's encoding (Date→ISO8601, URL→absoluteString) so
 /// the value-shape matches what actually ships on the wire. Used to keep
 /// JSONSerialization.data(withJSONObject:) from raising an uncatchable NSException
-///. Values that can't be represented are dropped rather than crashing.
+/// for them. AnyCodable.encode, which the store uses, follows the same rules, so a property
+/// has the same type either way (ValueTypesTests compares the two). Values that can't be
+/// represented are dropped rather than crashing.
 internal func sanitizeForJSONObject(_ dict: [String: Any]) -> [String: Any] {
     var result: [String: Any] = [:]
     for (key, value) in dict {
@@ -138,21 +143,30 @@ internal func sanitizeForJSONObject(_ dict: [String: Any]) -> [String: Any] {
     return result
 }
 
+/// True for a Swift Bool and for an NSNumber made from one (React Native and Objective-C code
+/// passes those). `as? Int` turns such an NSNumber into 1 or 0, and `is Bool` also accepts
+/// the plain numbers 1 and 0.
+internal func isBoolean(_ value: Any) -> Bool {
+    guard value is Bool else { return false }
+    return CFGetTypeID(value as AnyObject) == CFBooleanGetTypeID()
+}
+
 private func sanitizeJSONValue(_ value: Any) -> Any? {
     // Unwrap AnyCodable
     if let anyCodable = value as? AnyCodable {
         return sanitizeJSONValue(anyCodable.value)
     }
     // JSON-native primitives pass through unchanged.
-    if value is String || value is Bool { return value }
+    if value is String || isBoolean(value) { return value }
     if let v = value as? Int { return v }
-    if let v = value as? Double { return v }
-    if let v = value as? Float { return Double(v) }
+    // NaN and infinity have no JSON form: left out, like nil.
+    if let v = value as? Double { return v.isFinite ? v : nil }
+    if let v = value as? Float { return v.isFinite ? Double(v) : nil }
     if let v = value as? UInt { return Int(exactly: v) ?? Int(v & UInt(Int.max)) }
-    // NSNumber (covers JSON-decoded numbers and bridged Int/Double) — keep numeric.
-    if let v = value as? NSNumber { return v }
+    // Decimal, CGFloat, Int64 and the like: keep numeric.
+    if let v = value as? NSNumber { return v.doubleValue.isFinite ? v : nil }
     // SDK-supported non-JSON types → their wire representation.
-    if let date = value as? Date { return DateFormatter.iso8601.string(from: date) }
+    if let date = value as? Date { return ISO8601DateFormatter().string(from: date) }
     if let url = value as? URL { return url.absoluteString }
     if let uuid = value as? UUID { return uuid.uuidString }
     // Collections — recurse.
@@ -235,15 +249,8 @@ internal func readUIKitDeviceValues() -> UIKitDeviceValues {
 }
 #endif
 
-/// Cached device model name — computed once since it never changes at runtime
-private var cachedDeviceModelName: String?
-
-/// Get device model name (iPhone 14 Pro, iPad Air, etc.)
-internal func getDeviceModelName() -> String {
-    if let cached = cachedDeviceModelName {
-        return cached
-    }
-
+/// Device model name (iPhone 14 Pro, iPad Air, etc.), computed once: it never changes.
+private let deviceModelName: String = {
     var systemInfo = utsname()
     uname(&systemInfo)
     let machineMirror = Mirror(reflecting: systemInfo.machine)
@@ -251,12 +258,10 @@ internal func getDeviceModelName() -> String {
         guard let value = element.value as? Int8, value != 0 else { return identifier }
         return identifier + String(UnicodeScalar(UInt8(value)))
     }
+    return mapDeviceIdentifier(identifier)
+}()
 
-    // Map hardware identifiers to human-readable names
-    let result = mapDeviceIdentifier(identifier)
-    cachedDeviceModelName = result
-    return result
-}
+internal func getDeviceModelName() -> String { deviceModelName }
 
 /// Map device identifier to human-readable name
 private func mapDeviceIdentifier(_ identifier: String) -> String {
@@ -309,11 +314,9 @@ internal func getCarrierName() -> String? {
 
 /// Current ISO-3166-1 alpha-2 country code derived from device locale.
 ///
-/// Server webhooks (Superwall/RevenueCat) have NULL geo on their own row; only
-/// the matched web visitor's lander pageview carries geo via the bridge. For
+/// Purchases reported by RevenueCat or Superwall carry no location. For
 /// users who skip a web prelander entirely, device locale is the only
-/// zero-config country signal. meta.js USER_DATA_PATHS.country picks up
-/// top-level `country` and hashes it for CAPI's `country` match key.
+/// zero-config country signal.
 ///
 /// Prefers Locale.region.identifier (iOS 16+); falls back to parsing
 /// Locale.current.identifier ("en_US" → "US") for older OS versions. Returns
@@ -435,15 +438,6 @@ internal func refreshSessionId() async -> String {
     return newId
 }
 
-// MARK: - Network Type
-
-/// Get current network type
-internal func getNetworkType() -> String {
-    // This would require additional permissions and frameworks
-    // For now, return "unknown"
-    return "unknown"
-}
-
 // MARK: - App Information
 
 /// Get app version
@@ -454,11 +448,6 @@ internal func getAppVersion() -> String {
 /// Get app build number
 internal func getAppBuildNumber() -> String {
     return Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
-}
-
-/// Get bundle identifier
-internal func getBundleId() -> String {
-    return Bundle.main.bundleIdentifier ?? "unknown"
 }
 
 // MARK: - Date Formatters
@@ -516,7 +505,6 @@ internal enum StorageKeys {
     static let deferredLookupATTMissReportedStatus = "datalyr_deferred_lookup_att_miss_reported_status"
     /// Set once the IP echo token was asked for on this install (at most once per install).
     static let ipEchoAttempted = "datalyr_ip_echo_attempted"
-    static let installTracked = "datalyr_install_tracked"
     /// The first-launch install classification (InstallClassification JSON), decided once.
     static let installClass = "datalyr_install_class"
     /// Set when this device's first SDK launch was an existing user: its Search Ads data is an old install's.

@@ -144,8 +144,9 @@ final class InstallClassifierTests: XCTestCase {
     }
 
     private static func clearInstallStorage() async {
+        QueueOnDisk.clear()
         for key in ["datalyr_app_install_tracked", StorageKeys.installClass, StorageKeys.existingUserInstall, StorageKeys.firstLaunchTime,
-                    StorageKeys.eventQueue, StorageKeys.attributionData] {
+                    StorageKeys.attributionData] {
             await DatalyrStorage.shared.removeValue(key)
         }
         await ATTDeferredLookupTests.clearLookupStorage()

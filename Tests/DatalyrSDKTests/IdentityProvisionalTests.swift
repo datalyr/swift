@@ -284,7 +284,7 @@ final class IdentityProvisionalTests: XCTestCase {
         try await relaunched.initialize(config: Self.initConfig)
         XCTAssertEqual(relaunched.getStatus().currentUserId, "guest-uuid-1")
         XCTAssertTrue(relaunched.currentUserIsProvisionalForTesting)
-        await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
+        QueueOnDisk.clear()
     }
 
     // MARK: - Provisional → real: no reset
@@ -697,7 +697,7 @@ final class IdentityProvisionalTests: XCTestCase {
             DatalyrHTTPClient.protocolClassesForTesting = nil
             SlowIngestStub.reset()
         }
-        await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)  // no backlog from other tests
+        QueueOnDisk.clear()  // no backlog from other tests
         let sdk = DatalyrSDK()
         observe(sdk)
         let config = DatalyrConfig(
@@ -729,7 +729,7 @@ final class IdentityProvisionalTests: XCTestCase {
         XCTAssertNil(sdk.getStatus().currentUserId)
         SlowIngestStub.delay = 0
         await identifyTask.value
-        await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
+        QueueOnDisk.clear()
     }
 
     // MARK: - A web-attribution answer for a previous identity is dropped
@@ -777,7 +777,7 @@ final class IdentityProvisionalTests: XCTestCase {
             DatalyrHTTPClient.protocolClassesForTesting = nil
             SlowIngestStub.reset()
         }
-        await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
+        QueueOnDisk.clear()
         let sdk = DatalyrSDK()
         observe(sdk)
         try await sdk.initialize(config: DatalyrConfig(
@@ -826,7 +826,7 @@ final class IdentityProvisionalTests: XCTestCase {
         XCTAssertNil(sdk.getAttributionData().fbclid, "old user's click id survived the reset")
         XCTAssertEqual(rc.value.last?["datalyr_id"], anonAfterReset)
         XCTAssertNotEqual(rc.value.last?["fbclid"], "FB_OLD_USER")
-        await DatalyrStorage.shared.removeValue(StorageKeys.eventQueue)
+        QueueOnDisk.clear()
     }
 
     /// Deferred (IP) lookup answered after a reset: no merge, no bridge event.

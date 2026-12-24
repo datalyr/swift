@@ -80,10 +80,10 @@ public class JourneyManager {
     private let maxTouchpoints = 30
 
     // Cached data
-    private var firstTouch: TouchAttribution?
-    private var lastTouch: TouchAttribution?
-    private var journey: [TouchPoint] = []
-    private var initialized = false
+    @Locked private var firstTouch: TouchAttribution?
+    @Locked private var lastTouch: TouchAttribution?
+    @Locked private var journey: [TouchPoint] = []
+    @Locked private var initialized = false
 
     private init() {}
 
@@ -200,15 +200,15 @@ public class JourneyManager {
             clickIdType: attribution.clickIdType
         )
 
-        journey.append(touchpoint)
-
         // Keep only last maxTouchpoints
-        if journey.count > maxTouchpoints {
-            journey = Array(journey.suffix(maxTouchpoints))
+        let limit = maxTouchpoints
+        let updated: [TouchPoint] = $journey.withLock { journey in
+            journey = Array((journey + [touchpoint]).suffix(limit))
+            return journey
         }
 
-        await storage.setCodableArray(journeyKey, value: journey)
-        debugLog("Touchpoint added, total: \(journey.count)")
+        await storage.setCodableArray(journeyKey, value: updated)
+        debugLog("Touchpoint added, total: \(updated.count)")
     }
 
     /// Get customer journey (all touchpoints)

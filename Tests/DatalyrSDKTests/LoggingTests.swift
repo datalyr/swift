@@ -1,7 +1,7 @@
 import XCTest
 @testable import DatalyrSDK
 
-/// W3: with debug off, a release app's console stays quiet. Only one-off configuration
+/// with debug off, a release app's console stays quiet. Only one-off configuration
 /// mistakes found at initialize still print.
 final class LoggingTests: XCTestCase {
 

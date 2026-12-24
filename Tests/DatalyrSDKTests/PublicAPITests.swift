@@ -5,7 +5,7 @@ import XCTest
 /// trackPurchase and the global helper functions.
 final class PublicAPITests: XCTestCase {
 
-    // MARK: - W4: deprecated API keeps working
+    // MARK: - deprecated API keeps working
 
     @available(*, deprecated)
     func testDeprecatedGettersStillAnswerNil() {
@@ -23,7 +23,7 @@ final class PublicAPITests: XCTestCase {
         XCTAssertTrue(auto.trackPerformance)
     }
 
-    // MARK: - W18 / W14: configure(apiKey:) — one function, every old call form
+    // MARK: - configure(apiKey:) — one function, every old call form
 
     /// An empty key makes initialize throw before it touches any state, so these are
     /// real calls into the shared instance that leave it uninitialized.
@@ -70,7 +70,7 @@ final class PublicAPITests: XCTestCase {
         XCTAssertTrue(full.useServerTracking)
     }
 
-    // MARK: - W14: trackPurchase
+    // MARK: - trackPurchase
 
     private final class Events {
         private let lock = NSLock()
@@ -110,7 +110,7 @@ final class PublicAPITests: XCTestCase {
         XCTAssertNil(purchases[1]["product_id"])
     }
 
-    // MARK: - W14: global helpers and static shortcuts compile and run
+    // MARK: - global helpers and static shortcuts compile and run
 
     /// The shared instance is never initialized in tests, so these calls buffer or no-op.
     /// The point is that every public helper keeps its signature and can be called.

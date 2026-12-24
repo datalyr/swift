@@ -37,4 +37,72 @@ jobs:
           # Print each test's result and any assertion; -quiet hides which
           # assertion failed.
           xcodebuild test -scheme DatalyrSDK -destination "id=$udid" -skipPackagePluginValidation \
-            | grep -E "^Test Case|error:|\*\* TEST|Executed" 
+            | grep -E "^Test Case|error:|\*\* TEST|Executed"
+
+  # The SDK as an app gets it. The oldest and the newest Xcode that GitHub offers: a compiler
+  # change must not reach customers first. When GitHub removes a version, this job says that
+  # the developer directory does not exist: choose the next one.
+  package:
+    name: package (${{ matrix.xcode }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, xcode: "16.0" }
+          - { runner: macos-26, xcode: "26.6" }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_${{ matrix.xcode }}.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: .github/package-check.sh
+
+  cocoapods:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: pod lib lint DatalyrSDK.podspec --platforms=ios --allow-warnings
+      - name: No dependencies, and the privacy manifest is in the pod
+        run: |
+          set -euo pipefail
+          pod ipc spec DatalyrSDK.podspec | python3 -c '
+          import json, sys
+          spec = json.load(sys.stdin)
+          assert "\"dependencies\"" not in json.dumps(spec), "the pod must not depend on other pods"
+          assert "PrivacyInfo.xcprivacy" in json.dumps(spec["resource_bundles"]), "no privacy manifest"'
+
+  # Nothing public may disappear or change its form since the newest release. (API that exists
+  # on iOS only is checked by the job `package`.) A reviewed exception goes in
+  # .github/api-changes.txt, one line per message; if apps have to change their code for it,
+  # the release needs a new major version.
+  public-api:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare with the newest release
+        run: |
+          set -euo pipefail
+          TAG=$(git tag --list '[0-9]*' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          echo "Comparing with $TAG"
+          touch .github/api-changes.txt
+          swift package diagnose-api-breaking-changes "$TAG" --breakage-allowlist-path .github/api-changes.txt
+
+  # Apple's thread checker on the tests that use the SDK from many threads at once.
+  threads:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: swift test --sanitize=thread --filter "SharedState|ThreadSafety|QueuePersistence|EventDeliveryRetry|IdentityProvisional"

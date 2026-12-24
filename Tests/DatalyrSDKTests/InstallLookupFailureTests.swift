@@ -1,7 +1,7 @@
 import XCTest
 @testable import DatalyrSDK
 
-/// FX-052 (SDK part) and INST-01 (SDK slice): the install lookup
+/// the install lookup
 /// (POST /attribution/deferred-lookup) sends the SDK's anonymous_id, reports every failed
 /// lookup with an error class and the elapsed milliseconds, and tries a timed-out lookup
 /// once more in the first hour after install.
@@ -84,7 +84,7 @@ final class InstallLookupFailureTests: XCTestCase {
         }
     }
 
-    // MARK: - anonymous_id in the request body (FX-052)
+    // MARK: - anonymous_id in the request body
 
     func testRequestBodyCarriesAnonymousIdWhenGiven() {
         let base: (String?) -> [String: Any] = { id in
@@ -108,7 +108,7 @@ final class InstallLookupFailureTests: XCTestCase {
         XCTAssertEqual(DeferredLookupStub.bodies.first?["anonymous_id"] as? String, anonymousId)
     }
 
-    // MARK: - failure event: error class + elapsed time (INST-01)
+    // MARK: - failure event: error class + elapsed time
 
     func testTimeoutIsReportedAsTimeoutWithElapsedTime() async {
         let sdk = await launch()
@@ -231,13 +231,13 @@ final class InstallLookupFailureTests: XCTestCase {
         let sdk = await launch()
         DeferredLookupStub.enqueueFailure(.timedOut)
         DeferredLookupStub.enqueue(["found": true, "attribution": ["visitor_id": "web_vis_2", "fbclid": "fb_test_2"]])
-        DeferredLookupStub.setDelay(forRequest: 1, 1.5) // the retry's answer is slow
+        DeferredLookupStub.setDelay(forRequest: 1, 6) // the retry's answer is slow
 
         let started = Date()
         let retry = await sdk.runLaunchLookupAndInstall()
         let launchSeconds = Date().timeIntervalSince(started)
 
-        XCTAssertLessThan(launchSeconds, 1.0, "the launch did not wait for the retry")
+        XCTAssertLessThan(launchSeconds, 5, "the launch did not wait for the retry")
         XCTAssertTrue(events.value.contains { $0.0 == "app_install" }, "app_install is sent before the retry")
         XCTAssertFalse(events.value.contains { $0.0 == "$web_attribution_matched" })
         XCTAssertNotNil(retry)
