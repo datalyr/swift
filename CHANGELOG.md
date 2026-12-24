@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### Fixed
+- Events from users who allowed tracking now go to `tracking.datalyr.com`, the tracking domain the privacy manifest declares, with the advertising ID (IDFA). Since 2.1.16 every event went to `ingest.datalyr.com`, because the check that chose the host never read the IDFA. No events were lost.
+- **The advertising ID is sent from the next app launch after the user allows tracking.** iOS opens the tracking domain only to app launches that start with tracking allowed: in the launch where the user taps "Allow", requests to it still fail. So an event goes to `tracking.datalyr.com` only when tracking was allowed when the app launched, is still allowed when the event is sent, and the event carries a real IDFA (an empty or all-zero value never counts). The SDK reads the permission when iOS loads it into the app, before your code runs, so it is correct even if your app shows the prompt before `initialize()`.
+- In the launch where the user allows tracking, events go to `ingest.datalyr.com` at once, without the IDFA, with `att_status` 3. On the next launch the SDK sends `$att_status` once more (`resent: true`) with the IDFA, so the server can join the two. It uses one event id per grant, so a re-send cut short by the app being closed is counted once. Users who had already allowed tracking before this version get no extra event.
+- Events sent without permission never carry the advertising ID, also with `useServerTracking: false`. They are otherwise unchanged, byte for byte, except in one short window (with the default `useServerTracking: true`): an event made before the user refused, or before tracking was turned off, and sent after it, has `att_status` and `advertiser_tracking_enabled` (also in `advertiser_data`) set to the permission at the moment it is sent, and no IDFA or AppLovin `alart`. This also covers retries and events saved by an earlier launch.
+- If `tracking.datalyr.com` does not answer, or answers an HTTP error other than 429, the event is sent to `ingest.datalyr.com` at once, without the IDFA and with the same event id, and the tracking domain is skipped for 10 minutes. A 429, or a temporary error with `Retry-After`, follows the normal retry rules, waiting as long as the server asks; after 3 such answers in a row for one event, its next attempt goes to `ingest.datalyr.com` without the IDFA and the tracking domain is skipped for 10 minutes. A blocked request never holds later events.
+- `initialize()` timing is unchanged. If you set your own `endpoint`, every event still goes there.
+
 ## [2.5.0] - 2026-12-23
 
 No public function was removed or changed.
