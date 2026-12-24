@@ -27,19 +27,19 @@ The SDK supports iOS 13 and later. The SwiftUI examples below use `App` and `onO
 
 1. In Xcode, open **File > Add Package Dependencies**.
 2. Enter `https://github.com/datalyr/swift`.
-3. Select version 2.4.0.
+3. Select version 2.5.0.
 4. Add the `DatalyrSDK` product to your app target.
 
 Or add it to `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/datalyr/swift", from: "2.4.0")
+.package(url: "https://github.com/datalyr/swift", from: "2.5.0")
 ```
 
 **CocoaPods:**
 
 ```ruby
-pod 'DatalyrSDK', :git => 'https://github.com/datalyr/swift.git', :tag => '2.4.0'
+pod 'DatalyrSDK', :git => 'https://github.com/datalyr/swift.git', :tag => '2.5.0'
 ```
 
 CocoaPods no longer accepts new versions, so install 2.4.0 and later from the Git tag. The newest version on CocoaPods is 2.3.0.

@@ -21,12 +21,21 @@ echo "  $KB KB, compressed"
 echo "Build for iOS devices"
 OUT="${RUNNER_TEMP:-$(mktemp -d)}/package-check"
 LOG="$OUT.log"
-if ! (cd .github/package-check && xcodebuild build -scheme PackageCheck -configuration Release \
-      -destination "generic/platform=iOS" -derivedDataPath "$OUT" -skipPackagePluginValidation \
-      CODE_SIGNING_ALLOWED=NO -quiet) > "$LOG" 2>&1; then
-  grep -E "error:" "$LOG" || tail -40 "$LOG"
-  exit 1
-fi
+build() {
+  (cd .github/package-check && xcodebuild build -scheme PackageCheck -configuration Release \
+    -destination "generic/platform=iOS" -derivedDataPath "$OUT" -skipPackagePluginValidation \
+    CODE_SIGNING_ALLOWED=NO -quiet) > "$LOG" 2>&1
+}
+# On some GitHub machines Xcode does not find its iOS platform at first. Only then, try again.
+for TRY in 1 2 3; do
+  build && break
+  if [ "$TRY" = 3 ] || ! grep -q "error:iOS .* is not installed" "$LOG"; then
+    grep -E "error:" "$LOG" || tail -40 "$LOG"
+    exit 1
+  fi
+  echo "  Xcode did not find the iOS platform, trying again"
+  sleep "${RETRY_WAIT:-20}"
+done
 
 echo "Privacy manifest"
 MANIFEST=$(find "$OUT/Build/Products" -path "*DatalyrSDK*.bundle/PrivacyInfo.xcprivacy" | head -1)
