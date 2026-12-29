@@ -2,7 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [2.5.1] - 2026-12-29
+
+No public function was removed or changed.
 
 ### Fixed
 - After a failed send, waiting events could stay on the phone until the next event or flush (10 seconds by default) instead of going out when the wait was over. No event was lost.
