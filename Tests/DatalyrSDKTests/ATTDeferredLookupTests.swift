@@ -14,7 +14,7 @@ final class ATTDeferredLookupTests: XCTestCase {
     static func clearLookupStorage() async {
         for key in [StorageKeys.deferredLookupResolved, StorageKeys.deferredLookupAttempts,
                     StorageKeys.deferredLookupRefusedATTStatus, StorageKeys.deferredLookupATTMissReportedStatus,
-                    StorageKeys.ipEchoAttempted, StorageKeys.deferredLookupSent,
+                    StorageKeys.ipv4NoteRequests, StorageKeys.ipv4NoteUsed, StorageKeys.deferredLookupSent,
                     StorageKeys.deferredLookupFirstHourRequests] {
             await DatalyrStorage.shared.removeValue(key)
         }
@@ -34,12 +34,6 @@ final class ATTDeferredLookupTests: XCTestCase {
             language: "en-US", attStatus: 3
         )
         XCTAssertNil(without["install_time"], "unknown install time: not sent")
-    }
-
-    func testInstallTimeOnlyOnTheIPEchoOptIn() {
-        XCTAssertFalse(DeferredLookup.sendsInstallTime(ipEchoHost: nil))
-        XCTAssertFalse(DeferredLookup.sendsInstallTime(ipEchoHost: "  "))
-        XCTAssertTrue(DeferredLookup.sendsInstallTime(ipEchoHost: "echo4.example.com"))
     }
 
     // MARK: - att_status in the request body

@@ -94,6 +94,25 @@ public class DatalyrSDK {
         let signedInResets: Int
     }
 
+    /// Who asked the install lookup, and what the request said about the phone.
+    private struct LookupAsk {
+        struct Device {
+            let osVersion: String
+            let model: String
+            let timezone: String
+            let language: String?
+
+            /// The same values in the same form, for the event about that lookup.
+            var eventProperties: EventData {
+                var properties: EventData = ["os_version": osVersion, "device_model": model, "timezone": timezone]
+                if let language = language, !language.isEmpty { properties["locale"] = language }
+                return properties
+            }
+        }
+        let identity: EventIdentity
+        let device: Device
+    }
+
     /// Everything at one moment: reset() changes the ids and the user under the same lock.
     private var currentIdentity: EventIdentity {
         identityStateLock.withLock {
@@ -161,6 +180,18 @@ public class DatalyrSDK {
     internal var askAgainGap: TimeInterval = 30
     /// Whether a lookup's request had begun to leave the phone. Replaceable in tests.
     internal var lookupRequestStarted: (LookupRequest) -> Bool? = { $0.started }
+    /// The request for the IPv4 note. nil: this platform makes none. Replaceable in tests.
+    internal var requestIPv4Note: IPv4Note.Request? = IPv4Note.platformRequest
+    /// Background time for the wait for the IPv4 note. nil where there is none to ask for: on a
+    /// Mac and in an app extension. Replaceable in tests.
+    internal var noteBackgroundTime: (_ onExpiry: @escaping () -> Void) -> BackgroundTime? = { onExpiry in
+        #if canImport(UIKit)
+        guard Bundle.main.bundleURL.pathExtension != "appex" else { return nil }
+        return DatalyrSDK.backgroundTime(named: "datalyr.ipv4.note", onExpiry: onExpiry)
+        #else
+        return nil
+        #endif
+    }
 
     /// Internal (not private) so tests can drive an isolated instance; apps use `shared`.
     internal init() {
@@ -533,8 +564,10 @@ public class DatalyrSDK {
     /// identity lock (capturing the ids, user and provisional flag of that moment) and
     /// enqueue after releasing it: a save to disk must not hold up a logout reset().
     /// `earlier` is the identity before a reset, for an event that still belongs to it.
+    /// `replacing` wins over what the SDK puts in every event, and no log line shows it.
     private func prepareEvent(_ eventName: String, eventData: EventData?,
-                              as earlier: EventIdentity? = nil) async -> EventPayload? {
+                              as earlier: EventIdentity? = nil,
+                              replacing: EventData = [:]) async -> EventPayload? {
         guard validateEventName(eventName) else {
             errorLog("Invalid event name: \(eventName)")
             return nil
@@ -553,7 +586,7 @@ public class DatalyrSDK {
         // gets their session rotated mid-engagement the moment they cross 30 min of age.
         await DatalyrStorage.shared.setDouble(StorageKeys.sessionTimestamp, value: Date().timeIntervalSince1970)
 
-        let payload = await createEventPayload(eventName: eventName, eventData: eventData, as: earlier)
+        let payload = await createEventPayload(eventName: eventName, eventData: eventData, as: earlier, replacing: replacing)
         #if DEBUG
         trackObserverForTesting?(eventName, eventData)
         payloadObserverForTesting?(payload)
@@ -561,10 +594,10 @@ public class DatalyrSDK {
         return payload
     }
 
-    /// The background send of a miss event that waits for the IP echo (nil when none was
+    /// The background send of a miss event that waits for the IPv4 note (nil when none was
     /// started). Guarded by preInitLock; tests await it. Declared in every build
     /// configuration: the deferred-lookup path assigns it in Release too.
-    internal var ipEchoMissTask: Task<Void, Never>?
+    internal var ipv4NoteTask: Task<Void, Never>?
 
     #if DEBUG
     /// Test support: sees every event that reaches the queue.
@@ -800,6 +833,9 @@ public class DatalyrSDK {
         // trackPerformance = false. Only a deviation is worth a warning.
         if config.respectDoNotTrack == false {
             ignored.append("respectDoNotTrack (no consent gate exists — collection is NOT limited)")
+        }
+        if config.ignoredIPEchoHost != nil {
+            ignored.append("ipEchoHost (no longer needed)")
         }
         if let auto = config.autoEventConfig {
             if auto.trackAppUpdates == false {
@@ -1089,21 +1125,21 @@ public class DatalyrSDK {
             debugLog("Deferred lookup not sent: a reset closed it")
             return
         }
-        let asked = currentIdentity
+        let asked = LookupAsk(identity: currentIdentity, device: LookupAsk.Device(
+            osVersion: deviceInfo.osVersion, model: deviceInfo.model,
+            timezone: deviceInfo.timezone, language: Locale.preferredLanguages.first
+        ))
         let sentBefore = attributionManager?.markDeferredLookupSent() ?? false
         await identityMutex.unlock()
 
         let body = DeferredLookup.requestBody(
-            osVersion: deviceInfo.osVersion,
-            deviceModel: deviceInfo.model,
-            timezone: deviceInfo.timezone,
-            language: Locale.preferredLanguages.first,
+            osVersion: asked.device.osVersion,
+            deviceModel: asked.device.model,
+            timezone: asked.device.timezone,
+            language: asked.device.language,
             attStatus: attStatus,
-            anonymousId: asked.anonymousId,
-            // install_time rides on the same opt-in as the IP echo (ipEchoHost set), so a
-            // default config sends exactly the lookup body it sent before.
-            installTime: DeferredLookup.sendsInstallTime(ipEchoHost: config?.ipEchoHost)
-                ? attributionManager?.installTime() : nil
+            anonymousId: asked.identity.anonymousId,
+            installTime: attributionManager?.installTime()
         )
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
@@ -1205,13 +1241,8 @@ public class DatalyrSDK {
                     errorLog("Deferred lookup declined as att_not_authorized with att_status 3")
                 }
                 if await attributionManager?.claimATTMissReport(status: attStatus) == true {
-                    await trackAttributionMatchOutcome(
-                        askedBy: asked,
-                        matched: false,
-                        reason: DeferredLookup.attNotAuthorizedReason,
-                        windowMinutes: json["window_minutes"],
-                        extra: [:]
-                    )
+                    await reportMiss(askedBy: asked, answer: json,
+                                     reason: DeferredLookup.attNotAuthorizedReason, extra: [:])
                 }
                 return
             }
@@ -1234,38 +1265,7 @@ public class DatalyrSDK {
                 debugLog("No deferred web attribution found for this IP")
                 let missReason = json["reason"] as? String ?? "no_candidates"
                 let missExtra: EventData = timeoutRetried ? ["timeout_retry": true] : [:]
-                // IP echo (off unless configured AND the answer turns it on; see
-                // DeferredLookup.shouldFetchIPEchoToken): the miss event is sent from the
-                // background once the echo answered or timed out (3 s), with the token when
-                // one came back. initialize() does not wait for it.
-                if DeferredLookup.shouldFetchIPEchoToken(responseBody: json, host: config?.ipEchoHost),
-                   let echoURL = DeferredLookup.ipEchoURL(host: config?.ipEchoHost),
-                   await attributionManager?.hasAttemptedIPEcho() == false {
-                    // Same read as the plain miss path below: passed through as-is.
-                    let windowMinutes = json["window_minutes"]
-                    let manager = attributionManager
-                    let task = Task { [weak self] in
-                        let token = await DeferredLookup.fetchIPV4Token(url: echoURL)
-                        var extra = missExtra
-                        if let token = token { extra[DeferredLookup.ipV4TokenField] = token }
-                        await self?.trackAttributionMatchOutcome(
-                            askedBy: asked,
-                            matched: false, reason: missReason, windowMinutes: windowMinutes, extra: extra
-                        )
-                        // Spent only once the miss event is out: a process killed mid-echo
-                        // asks again on the next launch instead of losing the miss.
-                        await manager?.markIPEchoAttempted()
-                    }
-                    preInitLock.withLock { ipEchoMissTask = task }
-                    return
-                }
-                await trackAttributionMatchOutcome(
-                    askedBy: asked,
-                    matched: false,
-                    reason: missReason,
-                    windowMinutes: json["window_minutes"],
-                    extra: missExtra
-                )
+                await reportMiss(askedBy: asked, answer: json, reason: missReason, extra: missExtra)
                 return
             }
 
@@ -1292,7 +1292,7 @@ public class DatalyrSDK {
             if let matchedVisitorId = attribution["visitor_id"] as? String,
                !matchedVisitorId.isEmpty,
                // The ids that asked too: a reset may have replaced them since.
-               isOwnVisitorId(matchedVisitorId) || [asked.anonymousId, asked.visitorId].contains(matchedVisitorId) {
+               isOwnVisitorId(matchedVisitorId) || [asked.identity.anonymousId, asked.identity.visitorId].contains(matchedVisitorId) {
                 attributionManager?.markDeferredLookupResolved()
                 debugLog("Deferred web attribution visitor is our own visitor id — skipping bridge event")
                 await trackAttributionMatchOutcome(
@@ -1307,7 +1307,7 @@ public class DatalyrSDK {
             var matchData: EventData = [
                 "match_method": "ip"
             ]
-            matchData["event_id"] = DeferredLookup.fixedEventId("$web_attribution_matched", anonymousId: asked.anonymousId)
+            matchData["event_id"] = DeferredLookup.fixedEventId("$web_attribution_matched", anonymousId: asked.identity.anonymousId)
             if let webVisitorId = attribution["visitor_id"] { matchData["web_visitor_id"] = webVisitorId }
             if let webUserId = attribution["user_id"] { matchData["web_user_id"] = webUserId }
             if let fbclid = attribution["fbclid"] { matchData["fbclid"] = fbclid }
@@ -1343,7 +1343,7 @@ public class DatalyrSDK {
             // Paired with the miss branch above: together these two make
             // matched / (matched + missed) computable per workspace and per day.
             var matchStats: EventData = [:]
-            matchStats["event_id"] = DeferredLookup.fixedEventId("$attribution_match", anonymousId: asked.anonymousId)
+            matchStats["event_id"] = DeferredLookup.fixedEventId("$attribution_match", anonymousId: asked.identity.anonymousId)
             // Subscripting an absent key yields Optional.none, and boxing THAT as `Any`
             // produces a non-nil `Any` wrapping nil — it would sail past an is-NSNull
             // filter and send `<null>`. Bind each one instead.
@@ -1366,7 +1366,7 @@ public class DatalyrSDK {
                 reason: "matched",
                 windowMinutes: attribution["match_window_minutes"],
                 extra: matchStats
-            ), as: sender)
+            ), as: sender, replacing: asked.device.eventProperties)
             await identityMutex.unlock()
 
             // Resolved only once the event is on disk. If the save fails, or the app is closed
@@ -1435,17 +1435,66 @@ public class DatalyrSDK {
     /// match. This one is a report: it is sent for every definitive attempt, so the share
     /// of matched installs can be measured.
     private func trackAttributionMatchOutcome(
-        askedBy asked: EventIdentity,
+        askedBy asked: LookupAsk,
         matched: Bool,
         reason: String,
         windowMinutes: Any?,
-        extra: EventData
+        extra: EventData,
+        note: String? = nil
     ) async {
         let data = matchOutcomeData(matched: matched, reason: reason, windowMinutes: windowMinutes, extra: extra)
+        var replacing = asked.device.eventProperties
+        let manager = attributionManager
+        var onceSaved: (() -> Void)?
         await identityMutex.lock()
-        let payload = await prepareEvent("$attribution_match", eventData: data, as: sender(ofLookupBy: asked))
+        // Only one note per install, and none once the ids that asked are gone.
+        if let note = note, hasIdentity(asked), manager?.isIPv4NoteUsed() == false {
+            replacing[IPv4Note.field] = note
+            onceSaved = { manager?.markIPv4NoteUsed() }
+        }
+        let payload = await prepareEvent("$attribution_match", eventData: data,
+                                         as: sender(ofLookupBy: asked), replacing: replacing)
         await identityMutex.unlock()
-        if let payload = payload { await eventQueue?.enqueue(payload) }
+        if let payload = payload { await eventQueue?.enqueue(payload, onceSaved: onceSaved) }
+    }
+
+    /// The event about an answer that is a miss. If the answer asks for the IPv4 note, the event
+    /// is sent from the background once the note is there or its time is over; nobody waits for it.
+    private func reportMiss(askedBy asked: LookupAsk, answer json: [String: Any],
+                            reason: String, extra: EventData) async {
+        let windowMinutes = json["window_minutes"]
+        guard let request = requestIPv4Note, let ask = IPv4Note.ask(fromLookupAnswer: json),
+              hasIdentity(asked), IPv4Note.isAcceptedAnonymousId(asked.identity.anonymousId),
+              attributionManager?.claimIPv4NoteRequest(ticket: ask.ticket) == true else {
+            await trackAttributionMatchOutcome(
+                askedBy: asked, matched: false, reason: reason, windowMinutes: windowMinutes, extra: extra
+            )
+            return
+        }
+        // The app stays awake until the event is saved. If iOS wants the time back first, the
+        // event is saved without the note, and iOS waits for that, but never longer than a second.
+        let stop = IPv4Note.Stop()
+        let isSaved = DispatchSemaphore(value: 0)
+        let time = noteBackgroundTime {
+            stop.call()
+            _ = isSaved.wait(timeout: .now() + 1)
+        }
+        let task = Task { [weak self] in
+            defer {
+                time?.end()
+                isSaved.signal()
+            }
+            let note = await IPv4Note.fetch(ask, anonymousId: asked.identity.anonymousId, with: request, stop: stop)
+            await self?.trackAttributionMatchOutcome(
+                askedBy: asked, matched: false, reason: reason, windowMinutes: windowMinutes, extra: extra, note: note
+            )
+        }
+        preInitLock.withLock { ipv4NoteTask = task }
+    }
+
+    /// False after a reset or an account switch since the lookup.
+    private func hasIdentity(_ asked: LookupAsk) -> Bool {
+        currentIdentity.anonymousId == asked.identity.anonymousId
     }
 
     private func matchOutcomeData(matched: Bool, reason: String, windowMinutes: Any?, extra: EventData) -> EventData {
@@ -1469,8 +1518,8 @@ public class DatalyrSDK {
     /// - A user was signed out: it stays theirs. Sent under the ids that asked, and nothing is
     ///   merged into the next user's data.
     /// - Nobody was signed in (nil): the same person with new ids, so the current ones.
-    private func sender(ofLookupBy asked: EventIdentity) -> EventIdentity? {
-        currentIdentity.signedInResets == asked.signedInResets ? nil : asked
+    private func sender(ofLookupBy asked: LookupAsk) -> EventIdentity? {
+        currentIdentity.signedInResets == asked.identity.signedInResets ? nil : asked.identity
     }
 
     /// The last request got no usable answer: wait for the network to come back, as long as
@@ -1978,6 +2027,8 @@ public class DatalyrSDK {
         eventQueue: DatalyrEventQueue? = nil
     ) {
         networkReturn.watchesRealNetwork = false
+        requestIPv4Note = nil
+        noteBackgroundTime = { _ in nil }
         self.eventQueue = eventQueue
         self.config = config
         self.attributionManager = attributionManager
@@ -2683,7 +2734,8 @@ public class DatalyrSDK {
     
     /// Create event payload from event data
     private func createEventPayload(eventName: String, eventData: EventData?,
-                                    as earlier: EventIdentity? = nil) async -> EventPayload {
+                                    as earlier: EventIdentity? = nil,
+                                    replacing: EventData = [:]) async -> EventPayload {
         // honor a caller-supplied idempotency key. A non-empty String eventData["event_id"]
         // becomes the WIRE eventId (the source's dedup key — e.g. a Stripe/RevenueCat webhook
         // event id, so a client that double-tracks a purchase alongside a server webhook has a
@@ -2802,6 +2854,8 @@ public class DatalyrSDK {
         // ATT tracking domain.
         AttributionData.removeAppUserIds(from: &enrichedEventData,
                                          unlessAttStatus: advertiserSnapshot?["att_status"])
+
+        enrichedEventData.merge(replacing) { _, new in new }
 
         let workspaceIdValue = config?.workspaceId ?? ""
         return EventPayload(
@@ -3007,17 +3061,24 @@ public class DatalyrSDK {
     /// Flushes inside background time, so iOS does not suspend the app in the middle of a send.
     /// Events are already saved, so anything not sent here goes out later.
     private func flushInBackgroundTime(name: String) {
-        let time = BackgroundTime(
-            begin: { UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: $0).rawValue },
-            end: {
-                let id = UIBackgroundTaskIdentifier(rawValue: $0)
-                if id != .invalid { UIApplication.shared.endBackgroundTask(id) } // .invalid: iOS gave no time
-            }
-        )
+        let time = Self.backgroundTime(named: name)
         Task {
             await flush()
             time.end()
         }
+    }
+
+    /// Not async on purpose: an async function would wait for the main thread here.
+    /// See readUIKitDeviceValues().
+    private static func backgroundTime(named name: String, onExpiry: @escaping () -> Void = {}) -> BackgroundTime {
+        BackgroundTime(
+            begin: { UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: $0).rawValue },
+            end: {
+                let id = UIBackgroundTaskIdentifier(rawValue: $0)
+                if id != .invalid { UIApplication.shared.endBackgroundTask(id) } // .invalid: iOS gave no time
+            },
+            onExpiry: onExpiry
+        )
     }
     
     @objc private func appDidBecomeActive() {

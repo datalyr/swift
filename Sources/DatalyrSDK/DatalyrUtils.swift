@@ -508,8 +508,10 @@ internal enum StorageKeys {
     /// ATT status for which `$attribution_match` / `att_not_authorized` was last reported,
     /// so that miss is reported once per install per status.
     static let deferredLookupATTMissReportedStatus = "datalyr_deferred_lookup_att_miss_reported_status"
-    /// Set once the IP echo token was asked for on this install (at most once per install).
-    static let ipEchoAttempted = "datalyr_ip_echo_attempted"
+    /// Requests for the IPv4 note made on this install.
+    static let ipv4NoteRequests = "datalyr_ipv4_note_requests"
+    /// Set once an IPv4 note is in a saved event: this install never asks again.
+    static let ipv4NoteUsed = "datalyr_ipv4_note_used"
     /// The first-launch install classification (InstallClassification JSON), decided once.
     static let installClass = "datalyr_install_class"
     /// Set when this device's first SDK launch was an existing user: its Search Ads data is an old install's.

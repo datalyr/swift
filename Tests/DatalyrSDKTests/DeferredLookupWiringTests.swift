@@ -148,7 +148,7 @@ final class DeferredLookupWiringTests: XCTestCase {
     }
 
     /// A new "launch": fresh SDK + managers over the same persisted storage.
-    private func launch(ipEchoHost: String? = nil) async -> DatalyrSDK {
+    private func launch() async -> DatalyrSDK {
         let manager = AttributionManager()
         await manager.initialize()
         let platform = PlatformIntegrationManager()
@@ -158,7 +158,7 @@ final class DeferredLookupWiringTests: XCTestCase {
         let events = self.events
         sdk.trackObserverForTesting = { name, data in events.value.append((name, data)) }
         sdk.configureForDeferredLookupTesting(
-            config: DatalyrConfig(apiKey: "dk_test", ipEchoHost: ipEchoHost),
+            config: DatalyrConfig(apiKey: "dk_test"),
             attributionManager: manager,
             platformIntegrationManager: platform
         )
@@ -365,27 +365,13 @@ final class DeferredLookupWiringTests: XCTestCase {
 
     // MARK: - install_time on the first lookup and its retries (IP echo opt-in only)
 
-    func testDefaultConfigSendsNoInstallTime() async {
-        att.value = 3
-        DeferredLookupStub.enqueue(status: 503, [:])
-        DeferredLookupStub.enqueue(["found": false, "reason": "no_web_traffic"])
-        let first = await launch()
-        await first.runDeferredLookupIfEligible()
-        let second = await launch()
-        await second.runDeferredLookupIfEligible()
-        XCTAssertEqual(DeferredLookupStub.bodies.count, 2)
-        for body in DeferredLookupStub.bodies {
-            XCTAssertNil(body["install_time"], "off by default: the lookup body is unchanged")
-        }
-    }
-
     func testInstallTimeIsSentOnTheFirstLookupAndEveryRetry() async {
         att.value = 3
         DeferredLookupStub.enqueue(status: 503, [:])          // first launch: transient failure
         DeferredLookupStub.enqueue(["found": false, "reason": "no_web_traffic"])
-        let first = await launch(ipEchoHost: "echo4.example.com")
+        let first = await launch()
         await first.runDeferredLookupIfEligible()
-        let second = await launch(ipEchoHost: "echo4.example.com") // a later launch retries
+        let second = await launch() // a later launch retries
         await second.runDeferredLookupIfEligible()
         let sent = DeferredLookupStub.bodies.compactMap { $0["install_time"] as? String }
         XCTAssertEqual(DeferredLookupStub.bodies.count, 2)

@@ -6,6 +6,14 @@ All notable changes to this project will be documented in this file.
 
 No public function was removed or changed.
 
+### Added
+- If the server asks for it when the install lookup finds no match, the SDK makes one extra request to DATALYR over IPv4, used to match an install to its ad tap. It follows the workspace's install-matching setting. `initialize()` does not wait for it. `$attribution_match` waits a few seconds at most, and is sent with or without the answer. If the app crashes or is force-quit in those seconds, that event is lost.
+
+### Changed
+- `ipEchoHost` is no longer used and is marked as deprecated. Setting it has no effect.
+- The install lookup always sends the time of the install.
+- `$attribution_match` names the system version, phone model, time zone and language in the same form as the install lookup. Its `locale` is now the phone's first language (`de-DE`), not the app's own locale (`en_DE`). Other events stay as they were.
+
 ### Fixed
 - The install lookup is asked again while the app is open when it got no usable answer: when the network comes back, or when the app comes to the front. Only in the first hour after install, at least 30 seconds apart, at most 6 requests. The last of the 3 tries is kept for a later launch. `initialize()` does not wait for it.
 - On iOS 15 and later, a lookup that never left the phone because it had no network no longer counts as one of the 3 tries. Only the first one of each launch is reported.
