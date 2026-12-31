@@ -128,6 +128,8 @@ public class DatalyrSDK {
 
     // Platform integrations (Apple Search Ads, IDFA/ATT)
     @Locked private var platformIntegrationManager: PlatformIntegrationManager?
+    /// `$asa_attribution` was built in this launch. Changed only under identityMutex.
+    @Locked private var searchAdsFollowUpSent = false
 
     // Cached advertiser data (IDFA, ATT status) — refreshed on ATT change, before each
     // deferred lookup, and whenever the app becomes active. Written from the ATT callback,
@@ -157,6 +159,8 @@ public class DatalyrSDK {
     internal let networkReturn = NetworkReturn()
     /// Seconds between two requests when a failed lookup is asked again. Tests shorten it.
     internal var askAgainGap: TimeInterval = 30
+    /// Whether a lookup's request had begun to leave the phone. Replaceable in tests.
+    internal var lookupRequestStarted: (LookupRequest) -> Bool? = { $0.started }
 
     /// Internal (not private) so tests can drive an isolated instance; apps use `shared`.
     internal init() {
@@ -433,6 +437,7 @@ public class DatalyrSDK {
     }
 
     /// Apple's Search Ads answer came after `app_install` was sent: send it as its own event.
+    /// Once per launch, and with a fixed id, so one that is sent again is the same event.
     ///
     /// Once a signed-in user has left, never: the install was that user's, and the event would
     /// go out as the next one's. Decided and built under the identity lock, so no reset comes
@@ -440,7 +445,7 @@ public class DatalyrSDK {
     internal func sendSearchAdsFollowUp(_ attribution: AppleSearchAdsAttribution) async {
         guard var data = AppleSearchAdsIntegration.toDictionary(attribution) else { return }
         let installAlreadySent = await DatalyrStorage.shared.getString("datalyr_app_install_tracked") != nil
-        guard installAlreadySent else { return } // app_install itself will carry asa_*
+        guard installAlreadySent else { return } // app_install carries asa_*, or it is owed after it
         // An existing user's Search Ads answer describes an install from long ago.
         if existingUserInstall { return }
         if let classification = installClassification {
@@ -448,12 +453,25 @@ public class DatalyrSDK {
         }
         await identityMutex.lock()
         var payload: EventPayload?
-        if currentIdentity.signedInResets == 0,
+        if !searchAdsFollowUpSent, currentIdentity.signedInResets == 0,
            await DatalyrStorage.shared.getBool(StorageKeys.searchAdsEventDropped) != true {
+            searchAdsFollowUpSent = true
+            data["event_id"] = DeferredLookup.fixedEventId("$asa_attribution", anonymousId: currentIdentity.anonymousId)
             payload = await prepareEvent("$asa_attribution", eventData: data)
         }
         await identityMutex.unlock()
-        if let payload = payload { await eventQueue?.enqueue(payload) }
+        guard let payload = payload else { return }
+        await eventQueue?.enqueue(payload, onceSaved: {
+            DatalyrStorage.shared.removeValueSync(StorageKeys.searchAdsEventOwed)
+        })
+    }
+
+    /// `app_install` went out without Apple's answer, in this launch or an earlier one, and the
+    /// answer is here now: the app may have been closed before the event was saved.
+    private func sendOwedSearchAdsFollowUp() async {
+        guard await DatalyrStorage.shared.getBool(StorageKeys.searchAdsEventOwed) == true,
+              let attribution = platformIntegrationManager?.getAppleSearchAdsAttribution() else { return }
+        await sendSearchAdsFollowUp(attribution)
     }
 
     // MARK: - Delegate Notification Helpers
@@ -1027,7 +1045,7 @@ public class DatalyrSDK {
     /// failed is asked again while the app is open in the first hour (see
     /// askAgainIfLookupFailed), and at a later launch.
     ///
-    /// A reset during the request does not lose a match: see "Whose match is it" below.
+    /// A reset during the request does not lose an answer: see sender(ofLookupBy:).
     /// Call through DeferredLookupCoordinator.run, which keeps it single-flight.
     private func fetchDeferredWebAttribution(isTimeoutRetry timeoutRetried: Bool = false,
                                              isAskedAgain: Bool = false) async {
@@ -1064,7 +1082,13 @@ public class DatalyrSDK {
         // The ids that ask, and the mark that a request may reach the server, in one step for
         // reset(): it runs either before both (this request carries the new ids) or after both
         // (it sees the mark).
+        // A reset since the lookup was allowed may have closed it: checked again here.
         await identityMutex.lock()
+        guard attributionManager?.isDeferredLookupOpen() == true else {
+            await identityMutex.unlock()
+            debugLog("Deferred lookup not sent: a reset closed it")
+            return
+        }
         let asked = currentIdentity
         let sentBefore = attributionManager?.markDeferredLookupSent() ?? false
         await identityMutex.unlock()
@@ -1096,13 +1120,15 @@ public class DatalyrSDK {
         let startedAt = Date()
         let elapsedMs = { Int((Date().timeIntervalSince(startedAt) * 1000).rounded()) }
 
+        let sending = LookupRequest()
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await sending.data(for: request)
 
             guard let httpResponse = response as? HTTPURLResponse else {
                 errorLog("Deferred attribution lookup got a non-HTTP response — it will be asked again")
                 await lookupFailed(neverSent: false)
                 await trackAttributionMatchOutcome(
+                    askedBy: asked,
                     matched: false, reason: "request_failed", windowMinutes: nil,
                     extra: DeferredLookup.failureFieldsForNonHTTPResponse()
                         .merging(["elapsed_ms": elapsedMs()]) { a, _ in a }
@@ -1125,6 +1151,7 @@ public class DatalyrSDK {
                 errorLog("Deferred attribution lookup failed with status \(httpResponse.statusCode)"
                     + (retryable ? " — it will be asked again" : " — not retryable"))
                 await trackAttributionMatchOutcome(
+                    askedBy: asked,
                     matched: false, reason: "request_failed", windowMinutes: nil,
                     extra: DeferredLookup.failureFields(forHTTPStatus: httpResponse.statusCode)
                         .merging(["elapsed_ms": elapsedMs()]) { a, _ in a }
@@ -1140,6 +1167,7 @@ public class DatalyrSDK {
                 errorLog("Deferred attribution lookup returned an unparseable body — it will be asked again")
                 await lookupFailed(neverSent: false)
                 await trackAttributionMatchOutcome(
+                    askedBy: asked,
                     matched: false, reason: "request_failed", windowMinutes: nil,
                     extra: DeferredLookup.failureFieldsForUnreadableBody()
                         .merging(["elapsed_ms": elapsedMs()]) { a, _ in a }
@@ -1178,6 +1206,7 @@ public class DatalyrSDK {
                 }
                 if await attributionManager?.claimATTMissReport(status: attStatus) == true {
                     await trackAttributionMatchOutcome(
+                        askedBy: asked,
                         matched: false,
                         reason: DeferredLookup.attNotAuthorizedReason,
                         windowMinutes: json["window_minutes"],
@@ -1220,6 +1249,7 @@ public class DatalyrSDK {
                         var extra = missExtra
                         if let token = token { extra[DeferredLookup.ipV4TokenField] = token }
                         await self?.trackAttributionMatchOutcome(
+                            askedBy: asked,
                             matched: false, reason: missReason, windowMinutes: windowMinutes, extra: extra
                         )
                         // Spent only once the miss event is out: a process killed mid-echo
@@ -1230,6 +1260,7 @@ public class DatalyrSDK {
                     return
                 }
                 await trackAttributionMatchOutcome(
+                    askedBy: asked,
                     matched: false,
                     reason: missReason,
                     windowMinutes: json["window_minutes"],
@@ -1252,6 +1283,7 @@ public class DatalyrSDK {
                 attributionManager?.markDeferredLookupResolved()
                 debugLog("Deferred web attribution is identity-only — skipping bridge event")
                 await trackAttributionMatchOutcome(
+                    askedBy: asked,
                     matched: false, reason: "identity_only",
                     windowMinutes: attribution["match_window_minutes"], extra: [:]
                 )
@@ -1264,6 +1296,7 @@ public class DatalyrSDK {
                 attributionManager?.markDeferredLookupResolved()
                 debugLog("Deferred web attribution visitor is our own visitor id — skipping bridge event")
                 await trackAttributionMatchOutcome(
+                    askedBy: asked,
                     matched: false, reason: "self_match",
                     windowMinutes: attribution["match_window_minutes"], extra: [:]
                 )
@@ -1274,7 +1307,7 @@ public class DatalyrSDK {
             var matchData: EventData = [
                 "match_method": "ip"
             ]
-            matchData["event_id"] = DeferredLookup.matchEventId(anonymousId: asked.anonymousId)
+            matchData["event_id"] = DeferredLookup.fixedEventId("$web_attribution_matched", anonymousId: asked.anonymousId)
             if let webVisitorId = attribution["visitor_id"] { matchData["web_visitor_id"] = webVisitorId }
             if let webUserId = attribution["user_id"] { matchData["web_user_id"] = webUserId }
             if let fbclid = attribution["fbclid"] { matchData["fbclid"] = fbclid }
@@ -1307,19 +1340,33 @@ public class DatalyrSDK {
             if let v = attribution["site_source_name"] { matchData["site_source_name"] = v }
             if let timestamp = attribution["timestamp"] { matchData["web_timestamp"] = timestamp }
 
-            // Whose match is it, if reset() ran since the request went out?
-            // - A user was signed out: it stays theirs. Sent once under the ids that asked,
-            //   and nothing is merged into the next user's data.
-            // - Nobody was signed in: it is the same person with new ids. Merged and sent once
-            //   under the new ids.
-            // Decided, built and merged under the identity lock, so no reset comes in between.
-            // Enqueued after it: a save to disk must not hold up a logout reset().
+            // Paired with the miss branch above: together these two make
+            // matched / (matched + missed) computable per workspace and per day.
+            var matchStats: EventData = [:]
+            matchStats["event_id"] = DeferredLookup.fixedEventId("$attribution_match", anonymousId: asked.anonymousId)
+            // Subscripting an absent key yields Optional.none, and boxing THAT as `Any`
+            // produces a non-nil `Any` wrapping nil — it would sail past an is-NSNull
+            // filter and send `<null>`. Bind each one instead.
+            if let v = attribution["match_candidates"] { matchStats["match_candidates"] = v }
+            if let v = attribution["match_score"] { matchStats["match_score"] = v }
+            if let v = attribution["match_confidence"] { matchStats["match_confidence"] = v }
+            if timeoutRetried { matchStats["timeout_retry"] = true }
+
+            // Both events are decided and built, and the match merged, under the identity lock,
+            // so no reset comes in between. Enqueued after it: a save to disk must not hold up
+            // a logout reset().
             await identityMutex.lock()
-            let sender = currentIdentity.signedInResets == asked.signedInResets ? nil : asked
+            let sender = self.sender(ofLookupBy: asked)
             let bridgePayload = await prepareEvent("$web_attribution_matched", eventData: matchData, as: sender)
             if sender == nil {
                 await attributionManager?.mergeWebAttribution(attribution)
             }
+            let outcomePayload = await prepareEvent("$attribution_match", eventData: matchOutcomeData(
+                matched: true,
+                reason: "matched",
+                windowMinutes: attribution["match_window_minutes"],
+                extra: matchStats
+            ), as: sender)
             await identityMutex.unlock()
 
             // Resolved only once the event is on disk. If the save fails, or the app is closed
@@ -1331,23 +1378,7 @@ public class DatalyrSDK {
                 manager?.markDeferredLookupResolved()
             }
 
-            // Paired with the miss branch above: together these two make
-            // matched / (matched + missed) computable per workspace and per day.
-            var matchStats: EventData = [:]
-            // Subscripting an absent key yields Optional.none, and boxing THAT as `Any`
-            // produces a non-nil `Any` wrapping nil — it would sail past an is-NSNull
-            // filter and send `<null>`. Bind each one instead.
-            if let v = attribution["match_candidates"] { matchStats["match_candidates"] = v }
-            if let v = attribution["match_score"] { matchStats["match_score"] = v }
-            if let v = attribution["match_confidence"] { matchStats["match_confidence"] = v }
-            if timeoutRetried { matchStats["timeout_retry"] = true }
-            await trackAttributionMatchOutcome(
-                matched: true,
-                reason: "matched",
-                windowMinutes: attribution["match_window_minutes"],
-                extra: matchStats,
-                as: sender
-            )
+            if let outcomePayload = outcomePayload { await eventQueue?.enqueue(outcomePayload) }
 
             debugLog("Deferred web attribution " + (sender == nil ? "merged" : "sent for the user who signed out"))
             // The match added click ids / UTMs: re-push them to RevenueCat / Superwall.
@@ -1359,7 +1390,7 @@ public class DatalyrSDK {
             // open and is asked again: in the first hour while the app is open, and at a later
             // launch inside the match window.
             errorLog("Error fetching deferred web attribution — it will be asked again", error: error)
-            let neverSent = DeferredLookup.wasNeverSent(error)
+            let neverSent = DeferredLookup.wasNeverSent(error, requestStarted: lookupRequestStarted(sending))
             if neverSent {
                 // No network costs no attempt, and a reset leaves the lookup open.
                 attributionManager?.undoDeferredLookupSent(before: sentBefore)
@@ -1390,6 +1421,7 @@ public class DatalyrSDK {
                 preInitLock.withLock { owesTimeoutRetry = true }
             }
             await trackAttributionMatchOutcome(
+                askedBy: asked,
                 matched: false, reason: "request_failed", windowMinutes: nil, extra: failure
             )
         }
@@ -1403,12 +1435,20 @@ public class DatalyrSDK {
     /// match. This one is a report: it is sent for every definitive attempt, so the share
     /// of matched installs can be measured.
     private func trackAttributionMatchOutcome(
+        askedBy asked: EventIdentity,
         matched: Bool,
         reason: String,
         windowMinutes: Any?,
-        extra: EventData,
-        as earlier: EventIdentity? = nil
+        extra: EventData
     ) async {
+        let data = matchOutcomeData(matched: matched, reason: reason, windowMinutes: windowMinutes, extra: extra)
+        await identityMutex.lock()
+        let payload = await prepareEvent("$attribution_match", eventData: data, as: sender(ofLookupBy: asked))
+        await identityMutex.unlock()
+        if let payload = payload { await eventQueue?.enqueue(payload) }
+    }
+
+    private func matchOutcomeData(matched: Bool, reason: String, windowMinutes: Any?, extra: EventData) -> EventData {
         var data: EventData = [
             "provider": "mmp",
             "match_method": "ip",
@@ -1421,13 +1461,16 @@ public class DatalyrSDK {
         for (k, v) in extra where !(v is NSNull) {
             data[k] = v
         }
-        guard let earlier = earlier else {
-            await track("$attribution_match", eventData: data)
-            return
-        }
-        if let payload = await prepareEvent("$attribution_match", eventData: data, as: earlier) {
-            await eventQueue?.enqueue(payload)
-        }
+        return data
+    }
+
+    /// Whose answer is it, if reset() ran since the request went out? For every answer, a match
+    /// or not. Caller holds identityMutex.
+    /// - A user was signed out: it stays theirs. Sent under the ids that asked, and nothing is
+    ///   merged into the next user's data.
+    /// - Nobody was signed in (nil): the same person with new ids, so the current ones.
+    private func sender(ofLookupBy asked: EventIdentity) -> EventIdentity? {
+        currentIdentity.signedInResets == asked.signedInResets ? nil : asked
     }
 
     /// The last request got no usable answer: wait for the network to come back, as long as
@@ -1829,6 +1872,7 @@ public class DatalyrSDK {
         await runDeferredLookupIfEligible()
         // Check for app install (after SDK is marked as initialized)
         await checkAndTrackInstall()
+        await sendOwedSearchAdsFollowUp()
         return startOwedTimeoutRetry()
     }
 
@@ -1878,7 +1922,10 @@ public class DatalyrSDK {
     /// request that got no usable answer, in the first hour after install, at least
     /// `askAgainGap` seconds after the last request, and never while one is under way.
     internal func askAgainIfLookupFailed() async {
-        guard initializedLocked, config?.enableAttribution == true, let manager = attributionManager else { return }
+        // Before run(): even a check that says no takes the single place for a moment, and the
+        // launch lookup would then not be waited for.
+        guard askAgain.lastFailed, initializedLocked, config?.enableAttribution == true,
+              let manager = attributionManager else { return }
         await deferredLookupCoordinator.run(
             onlyIfIdle: true,
             isEligible: { [weak self] in
@@ -2907,7 +2954,11 @@ public class DatalyrSDK {
             }
             installData.merge(classification.eventProperties) { (_, new) in new }
 
+            let searchAdsPending = platformIntegrationManager?.isAppleSearchAdsPending() == true
             await track("app_install", eventData: installData)
+            if searchAdsPending {
+                await DatalyrStorage.shared.setBool(StorageKeys.searchAdsEventOwed, value: true)
+            }
 
             // mark install-tracked only AFTER app_install is durably enqueued. Writing
             // the flag first meant a crash/kill between the flag write and the enqueue lost

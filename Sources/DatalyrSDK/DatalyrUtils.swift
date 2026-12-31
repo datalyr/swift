@@ -514,6 +514,8 @@ internal enum StorageKeys {
     static let installClass = "datalyr_install_class"
     /// Set when this device's first SDK launch was an existing user: its Search Ads data is an old install's.
     static let existingUserInstall = "datalyr_existing_user_install"
+    /// `app_install` went out before Apple answered, and `$asa_attribution` is not saved yet.
+    static let searchAdsEventOwed = "datalyr_search_ads_event_owed"
     /// Set when a signed-in user left (reset or account switch): a Search Ads answer that comes
     /// later is not sent as the next user's.
     static let searchAdsEventDropped = "datalyr_search_ads_event_dropped"

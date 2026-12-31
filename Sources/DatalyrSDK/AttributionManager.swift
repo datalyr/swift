@@ -472,8 +472,8 @@ internal class AttributionManager {
         }
     }
 
-    /// reset(): the next lookup would carry a new anonymous id, and the server would take this
-    /// phone for another one. So after a request that may have reached it, never ask again.
+    /// reset(): the ids change. After a request that may have left the phone, the lookup is not
+    /// asked again under the new ones.
     func closeDeferredLookupAtReset() {
         lookupStateLock.withLock {
             guard deferredLookupMayHaveReachedServer,
@@ -788,19 +788,21 @@ internal enum DeferredLookup {
         return age < timeoutRetryMaxInstallAgeMinutes
     }
 
-    /// True only when it is certain that the request never left the phone. Everything else (a
-    /// lost connection, a timeout) may have reached the server.
-    static func wasNeverSent(_ error: Error) -> Bool {
-        guard let code = (error as? URLError)?.code else { return false }
+    /// True only when it is certain that the request never left the phone: no network, and it
+    /// had not started. A network can also go away after the request left, with the same error.
+    /// Everything else (a lost connection, a timeout, not known whether it started) may have
+    /// arrived.
+    static func wasNeverSent(_ error: Error, requestStarted: Bool?) -> Bool {
+        guard requestStarted == false, let code = (error as? URLError)?.code else { return false }
         return code == .notConnectedToInternet || code == .dataNotAllowed
     }
 
-    /// The match event's id: always the same for the ids that asked, so a match that is sent
-    /// twice (after a failed save, or an app that was closed) is one event for the server. A
-    /// hash: the anonymous id cannot be read from it. nil without an id.
-    static func matchEventId(anonymousId: String) -> String? {
+    /// An event id that is always the same for this event and these ids, so an event that is
+    /// sent twice (after a failed save, or an app that was closed) carries the same id. A hash:
+    /// the anonymous id cannot be read from it. nil without an id.
+    static func fixedEventId(_ eventName: String, anonymousId: String) -> String? {
         guard !anonymousId.isEmpty else { return nil }
-        let bytes = Array(SHA256.hash(data: Data("$web_attribution_matched|\(anonymousId)".utf8)))
+        let bytes = Array(SHA256.hash(data: Data("\(eventName)|\(anonymousId)".utf8)))
         return NSUUID(uuidBytes: bytes).uuidString
     }
 
@@ -1004,5 +1006,23 @@ internal final class DeferredLookupCoordinator {
             guard let previous = previous else { return false }
             return previous != 3 && status == 3
         }
+    }
+}
+
+/// One lookup request, and whether it had begun to leave the phone.
+internal final class LookupRequest: NSObject, URLSessionTaskDelegate {
+    /// nil: not known (before iOS 15, or no report from the system).
+    @Locked private(set) var started: Bool?
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        if #available(iOS 15, macOS 12, *) {
+            return try await URLSession.shared.data(for: request, delegate: self)
+        }
+        return try await URLSession.shared.data(for: request)
+    }
+
+    // Comes before the request's own end.
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        started = metrics.transactionMetrics.contains { $0.requestStartDate != nil }
     }
 }

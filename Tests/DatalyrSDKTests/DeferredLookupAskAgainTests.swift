@@ -19,6 +19,8 @@ final class DeferredLookupAskAgainTests: XCTestCase {
     private var payloads = Box<[EventPayload]>([])
     private var clock = Box<TimeInterval>(0)
     private var att = Box<UInt>(3)
+    /// Runs once, when the lookup reads the ATT status: after it was allowed, before it is sent.
+    private var beforeSending = Box<(() -> Void)?>(nil)
     private var folder: URL!
 
     private static let match: [String: Any] = ["found": true, "attribution": [
@@ -28,7 +30,7 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         StorageKeys.userId, StorageKeys.userIdProvisional, StorageKeys.userProperties,
         StorageKeys.lastIdentityKey, StorageKeys.anonymousId, StorageKeys.visitorId,
         StorageKeys.attributionData, StorageKeys.firstLaunchTime,
-        StorageKeys.searchAdsEventDropped, "datalyr_app_install_tracked",
+        StorageKeys.searchAdsEventDropped, StorageKeys.searchAdsEventOwed, "datalyr_app_install_tracked",
     ]
 
     private static func clearStorage() async {
@@ -43,6 +45,7 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         payloads = Box([])
         clock = Box(0)
         att = Box(3)
+        beforeSending = Box(nil)
         folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("datalyr-ask-again-tests", isDirectory: true)
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -59,13 +62,20 @@ final class DeferredLookupAskAgainTests: XCTestCase {
 
     /// A "launch" over the same storage. `queueFolder` gives it a real event queue that is
     /// offline, so its events stay on disk.
-    private func launch(queueFolder: URL? = nil) async -> DatalyrSDK {
-        let clock = self.clock, att = self.att, payloads = self.payloads
+    private func launch(queueFolder: URL? = nil, searchAds: AppleSearchAdsIntegration? = nil,
+                        ipEchoHost: String? = nil) async -> DatalyrSDK {
+        let clock = self.clock, att = self.att, payloads = self.payloads, beforeSending = self.beforeSending
         let manager = AttributionManager()
         manager.now = { Date().addingTimeInterval(clock.value) }
         await manager.initialize()
         let platform = PlatformIntegrationManager()
-        platform.attStatusProvider = { att.value }
+        platform.attStatusProvider = {
+            let hook = beforeSending.value
+            beforeSending.value = nil
+            hook?()
+            return att.value
+        }
+        if let searchAds = searchAds { platform.setAppleSearchAdsForTesting(searchAds) }
         var queue: DatalyrEventQueue?
         if let queueFolder = queueFolder {
             let client = DatalyrHTTPClient(endpoint: "http://127.0.0.1:9/track",
@@ -77,7 +87,7 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         let sdk = DatalyrSDK()
         sdk.payloadObserverForTesting = { payloads.append($0) }
         sdk.configureForDeferredLookupTesting(
-            config: DatalyrConfig(apiKey: "dk_test"),
+            config: DatalyrConfig(apiKey: "dk_test", ipEchoHost: ipEchoHost),
             attributionManager: manager,
             platformIntegrationManager: platform,
             eventQueue: queue
@@ -90,6 +100,7 @@ final class DeferredLookupAskAgainTests: XCTestCase {
     private var askedIds: [String] { DeferredLookupStub.bodies.compactMap { $0["anonymous_id"] as? String } }
     private func sent(_ name: String) -> [EventPayload] { payloads.value.filter { $0.eventName == name } }
     private var matches: [EventPayload] { sent("$web_attribution_matched") }
+    private var outcomes: [EventPayload] { sent("$attribution_match") }
     private var failures: Int {
         sent("$attribution_match").filter { ($0.eventData?["reason"]?.value as? String) == "request_failed" }.count
     }
@@ -126,6 +137,21 @@ final class DeferredLookupAskAgainTests: XCTestCase {
 
     // MARK: - Asking again
 
+    /// A check that has nothing to ask must not take the lookup's place: the launch lookup
+    /// would return before its answer, and app_install would go out without the match.
+    func testAForegroundAtLaunchDoesNotDisturbTheLaunchLookup() async {
+        for round in 0..<300 {
+            await ATTDeferredLookupTests.clearLookupStorage()
+            DeferredLookupStub.reset()
+            let sdk = await launch()
+            let foregrounds = (0..<4).map { _ in Task { for _ in 0..<20 { await sdk.askAgainIfLookupFailed() } } }
+            await sdk.runDeferredLookupIfEligible()
+            let answered = resolved()
+            for task in foregrounds { await task.value }
+            guard answered else { return XCTFail("the launch lookup was not waited for (round \(round))") }
+        }
+    }
+
     func testOfflineAtFirstOpenIsAskedWhenTheNetworkReturns() async {
         let sdk = await launch(queueFolder: folder)
         DeferredLookupStub.enqueueFailure(.notConnectedToInternet)
@@ -157,6 +183,25 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         await waitUntil { self.requests == 2 }
         XCTAssertEqual(requests, 2)
         XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 1, "not before the wait is over")
+    }
+
+    /// The network went away after the request had left: the same error, but it may have arrived.
+    func testNoNetworkAfterTheRequestLeftCostsATry() async {
+        let sdk = await launch()
+        sdk.lookupRequestStarted = { _ in true }
+        DeferredLookupStub.enqueueFailure(.notConnectedToInternet)
+        await sdk.runDeferredLookupIfEligible()
+        XCTAssertEqual(attempts(), 1)
+        await sdk.reset()
+        XCTAssertTrue(resolved(), "and a reset closes the lookup")
+    }
+
+    func testOnlyARequestThatDidNotStartWasNeverSent() {
+        let offline = URLError(.notConnectedToInternet)
+        XCTAssertTrue(DeferredLookup.wasNeverSent(offline, requestStarted: false))
+        XCTAssertFalse(DeferredLookup.wasNeverSent(offline, requestStarted: true))
+        XCTAssertFalse(DeferredLookup.wasNeverSent(offline, requestStarted: nil), "not known")
+        XCTAssertFalse(DeferredLookup.wasNeverSent(URLError(.timedOut), requestStarted: false))
     }
 
     func testOfflineFailuresCostNoTryAndAreReportedOncePerLaunch() async {
@@ -393,10 +438,13 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         XCTAssertEqual(matches.count, 2)
         XCTAssertEqual(Set(matches.map(\.eventId)).count, 1)
         let id = try XCTUnwrap(matches.first?.eventId)
+        XCTAssertEqual(outcomes.count, 2)
+        XCTAssertEqual(Set(outcomes.map(\.eventId)).count, 1, "its report too")
+        XCTAssertNotEqual(outcomes.first?.eventId, id)
         XCTAssertNotNil(UUID(uuidString: id))
         XCTAssertNil(matches.first?.eventData?["event_id"], "it is the event's id, not a property")
-        XCTAssertNotEqual(id, DeferredLookup.matchEventId(anonymousId: "anon_other"))
-        XCTAssertNil(DeferredLookup.matchEventId(anonymousId: ""))
+        XCTAssertNotEqual(id, DeferredLookup.fixedEventId("$web_attribution_matched", anonymousId: "anon_other"))
+        XCTAssertNil(DeferredLookup.fixedEventId("$web_attribution_matched", anonymousId: ""))
     }
 
     // MARK: - reset() and a Search Ads answer that comes later
@@ -428,6 +476,51 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         }
     }
 
+    private final class SearchAdsStub: AppleSearchAdsIntegration {
+        private let answer: AppleSearchAdsAttribution?
+        init(_ answer: AppleSearchAdsAttribution?) { self.answer = answer }
+        override func isAvailable() -> Bool { true }
+        override func hasFetched() -> Bool { answer != nil }
+        override func getAttributionData() -> AppleSearchAdsAttribution? { answer }
+        override func toDictionary() -> [String: Any]? { answer.flatMap(Self.toDictionary) }
+    }
+
+    /// Apple answered and the app was closed before the event was saved.
+    func testAnOwedSearchAdsEventIsSentByTheNextLaunchOnce() async throws {
+        try FileManager.default.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: folder)
+        let queueFolder = folder.appendingPathComponent("queue", isDirectory: true)
+        await launch(searchAds: SearchAdsStub(nil)).runLaunchLookupAndInstall()
+        XCTAssertEqual(sent("app_install").count, 1)
+        XCTAssertNil(sent("app_install").first?.eventData?["asa_campaign_id"])
+        XCTAssertEqual(sent("$asa_attribution").count, 0)
+
+        await launch(queueFolder: queueFolder, searchAds: SearchAdsStub(searchAds)).runLaunchLookupAndInstall()
+        XCTAssertEqual(sent("$asa_attribution").count, 1, "not on disk: still owed")
+        try FileManager.default.removeItem(at: folder)
+        for _ in 0..<2 {
+            await launch(queueFolder: queueFolder, searchAds: SearchAdsStub(searchAds)).runLaunchLookupAndInstall()
+        }
+        XCTAssertEqual(sent("$asa_attribution").count, 2, "saved: no longer owed")
+        XCTAssertEqual(Set(sent("$asa_attribution").map(\.eventId)).count, 1)
+        XCTAssertEqual(sent("app_install").count, 1)
+    }
+
+    func testNoSearchAdsEventIsOwedWhenTheInstallCarriedTheAnswerOrTheUserLeft() async {
+        await launch(searchAds: SearchAdsStub(searchAds)).runLaunchLookupAndInstall()
+        XCTAssertEqual(sent("app_install").first?.eventData?["asa_campaign_id"]?.value as? Int, 7)
+        await launch(searchAds: SearchAdsStub(searchAds)).runLaunchLookupAndInstall()
+        XCTAssertEqual(sent("$asa_attribution").count, 0, "app_install carried it")
+
+        await Self.clearStorage()
+        let sdk = await launch(searchAds: SearchAdsStub(nil))
+        await sdk.runLaunchLookupAndInstall()
+        await sdk.identify("user_1")
+        await sdk.reset()
+        await launch(searchAds: SearchAdsStub(searchAds)).runLaunchLookupAndInstall()
+        XCTAssertEqual(sent("$asa_attribution").count, 0, "the user left")
+    }
+
     func testSearchAdsAnswerIsKeptWhenNobodySignedOut() async {
         await installWasSent()
         let sdk = await launch()
@@ -435,10 +528,8 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         await sdk.reset()
         await sdk.sendSearchAdsFollowUp(searchAds)
         XCTAssertEqual(sent("$asa_attribution").map(\.anonymousId), [sdk.getAnonymousId()])
-        await sdk.identify("user_1")
         await sdk.sendSearchAdsFollowUp(searchAds)
-        XCTAssertEqual(sent("$asa_attribution").last?.userId, "user_1")
-        XCTAssertEqual(sent("$asa_attribution").count, 2)
+        XCTAssertEqual(sent("$asa_attribution").count, 1, "once per launch")
         XCTAssertEqual(sent("$asa_attribution").first?.eventData?["asa_campaign_id"]?.value as? Int, 7)
     }
 
@@ -457,6 +548,118 @@ final class DeferredLookupAskAgainTests: XCTestCase {
             sdk = await launch()
             await sdk.runDeferredLookupIfEligible()
             XCTAssertEqual(requests, 1, "\(answer["reason"] ?? "match")")
+        }
+    }
+
+    /// The lookup was allowed, and reset() closed it before the request went out.
+    func testResetBetweenTheCheckAndTheRequestSendsNothing() async {
+        let sdk = await launch()
+        await sdk.identify("user_1")
+        DeferredLookupStub.enqueue(status: 503, [:])
+        DeferredLookupStub.enqueue(Self.match)
+        await sdk.runDeferredLookupIfEligible()
+        clock.value = 31
+        let reset = Box<Task<Void, Never>?>(nil)
+        beforeSending.value = {
+            reset.value = Task.detached { await sdk.reset() }
+            let deadline = Date().addingTimeInterval(20)
+            while DatalyrStorage.shared.getDoubleSync(StorageKeys.deferredLookupResolved) != 1, Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.005)
+            }
+        }
+        await sdk.askAgainIfLookupFailed()
+        await reset.value?.value
+        XCTAssertNotNil(reset.value, "the reset ran after the lookup was allowed")
+        XCTAssertEqual(requests, 1)
+        XCTAssertEqual(matches.count, 0)
+        XCTAssertNil(sdk.getAttributionData().fbclid)
+    }
+
+    /// Not only a match: every outcome belongs to the ids that asked once a user signed out.
+    func testEveryOutcomeAfterAResetInTheAirGoesToWhoeverAsked() async {
+        let ownId = Box("")
+        let answers: [(reason: String, enqueue: () -> Void)] = [
+            ("no_candidates", { DeferredLookupStub.enqueue(["found": false, "reason": "no_candidates"]) }),
+            ("no_web_traffic", { DeferredLookupStub.enqueue(["found": false, "reason": "no_web_traffic"]) }),
+            ("att_not_authorized", { DeferredLookupStub.enqueue(["found": false, "reason": "att_not_authorized"]) }),
+            ("identity_only", { DeferredLookupStub.enqueue(["found": true, "attribution": ["identity_only": true]]) }),
+            ("self_match", { DeferredLookupStub.enqueue(["found": true, "attribution": ["visitor_id": ownId.value]]) }),
+            ("matched", { DeferredLookupStub.enqueue(Self.match) }),
+            ("request_failed", { DeferredLookupStub.enqueue(status: 503, [:]) }),
+            ("request_failed", { DeferredLookupStub.enqueue(status: 401, [:]) }),
+            ("request_failed", { DeferredLookupStub.enqueueUnparseable() }),
+            ("request_failed", { DeferredLookupStub.enqueueNonHTTP() }),
+            ("request_failed", { DeferredLookupStub.enqueueFailure(.timedOut) }),
+            ("request_failed", { DeferredLookupStub.enqueueFailure(.notConnectedToInternet) }),
+        ]
+        for signedIn in [true, false] {
+            for (index, answer) in answers.enumerated() {
+                await Self.clearStorage()
+                DeferredLookupStub.reset()
+                payloads.value = []
+                let sdk = await launch()
+                if signedIn { await sdk.identify("user_1") }
+                let before = sdk.getAnonymousId()
+                ownId.value = before
+                answer.enqueue()
+                DeferredLookupStub.holdAnswers()
+                let lookup = Task { await sdk.runDeferredLookupIfEligible() }
+                await waitUntil { self.requests == 1 }
+                await sdk.reset()
+                await sdk.identify("user_2")
+                DeferredLookupStub.releaseAnswers()
+                await lookup.value
+                let label = "\(answer.reason) (\(index)), signed in: \(signedIn)"
+                XCTAssertEqual(outcomes.map { $0.eventData?["reason"]?.value as? String }, [answer.reason], label)
+                XCTAssertEqual(outcomes.first?.anonymousId, signedIn ? before : sdk.getAnonymousId(), label)
+                XCTAssertEqual(outcomes.first?.userId, signedIn ? "user_1" : "user_2", label)
+            }
+        }
+    }
+
+    func testAMissThatWaitedForTheIPEchoGoesToWhoeverAsked() async {
+        URLProtocol.registerClass(IPEchoStub.self)
+        IPEchoStub.reset()
+        defer {
+            URLProtocol.unregisterClass(IPEchoStub.self)
+            IPEchoStub.reset()
+        }
+        IPEchoStub.answer(status: 404, ["error": "Not found"], delay: 1)
+        let sdk = await launch(ipEchoHost: "v4.echo.example")
+        await sdk.identify("user_1")
+        let before = sdk.getAnonymousId()
+        DeferredLookupStub.enqueue(["found": false, "reason": "no_web_traffic", "install_alt_ip_shadow": true])
+        await sdk.runDeferredLookupIfEligible()
+        await sdk.reset()
+        await sdk.identify("user_2")
+        await sdk.ipEchoMissTask?.value
+        XCTAssertEqual(outcomes.map(\.anonymousId), [before])
+        XCTAssertEqual(outcomes.first?.userId, "user_1")
+    }
+
+    /// reset() while a match is being saved: its report stays with the match.
+    func testResetWhileAMatchIsSavedKeepsItsReportWithIt() async {
+        for _ in 0..<10 {
+            await Self.clearStorage()
+            DeferredLookupStub.reset()
+            payloads.value = []
+            let sdk = await launch(queueFolder: folder.appendingPathComponent(UUID().uuidString))
+            await sdk.identify("user_1")
+            let before = sdk.getAnonymousId()
+            let payloads = self.payloads, reset = Box<Task<Void, Never>?>(nil)
+            sdk.payloadObserverForTesting = { payload in
+                payloads.append(payload)
+                guard payload.eventName == "$web_attribution_matched" else { return }
+                reset.value = Task.detached { await sdk.reset() }
+                Thread.sleep(forTimeInterval: 0.02) // the reset waits for the identity lock now
+            }
+            DeferredLookupStub.enqueue(Self.match)
+            await sdk.runDeferredLookupIfEligible()
+            await reset.value?.value
+            XCTAssertNotEqual(sdk.getAnonymousId(), before, "the reset ran")
+            XCTAssertEqual(matches.map(\.anonymousId), [before])
+            XCTAssertEqual(outcomes.map(\.anonymousId), [before])
+            XCTAssertEqual(outcomes.first?.eventData?["fbclid"]?.value as? String, "fb_test_1", "the report carries the merged match")
         }
     }
 
