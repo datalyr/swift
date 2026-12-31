@@ -32,7 +32,7 @@ More installs are tied to their ad when the first try gets no answer. No public 
 
 ### Known limits
 - With the phone's storage full at sign-out and the app then closed, the next launch can ask the install lookup for the next user.
-- When the server asks for the extra request and the app is closed before the answer is there, that `$attribution_match` is not sent.
+- If the app crashes or is force-quit in the few seconds it waits for the extra request, that `$attribution_match` is lost.
 
 ## [2.5.1] - 2026-12-29
 
