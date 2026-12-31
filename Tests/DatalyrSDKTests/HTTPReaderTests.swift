@@ -67,7 +67,7 @@ final class HTTPReaderTests: XCTestCase {
         for size in ["xyz", "-1", "+1", "", "FFFFFFFF", "2001"] {
             XCTAssertEqual(read("\(chunked)\(size)\r\n", ended: false), .failed, "chunk size \(size)")
         }
-        XCTAssertEqual(read("\(chunked)1\r\nabc\r\n0\r\n\r\n", ended: false), .failed, "a chunk longer than its size")
+        XCTAssertEqual(read("\(chunked)1\r\nabc0\r\n\r\n", ended: false), .failed, "a chunk longer than its size")
         XCTAssertEqual(read("\(Self.head)Content-Length: 8193\r\n\r\n", ended: false), .failed, "a length over the limit")
     }
 

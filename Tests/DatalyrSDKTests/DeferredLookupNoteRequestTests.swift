@@ -32,6 +32,8 @@ final class DeferredLookupNoteRequestTests: XCTestCase {
                     for piece in pieces { connection.send(content: Data(piece.utf8), completion: .idempotent) }
                     if closes {
                         connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .idempotent)
+                    } else {
+                        self.keepReading(connection)
                     }
                 }
             }
@@ -39,6 +41,15 @@ final class DeferredLookupNoteRequestTests: XCTestCase {
             XCTAssertEqual(ready.wait(timeout: .now() + 10), .success, "the test server did not start")
         }
 
+        private func keepReading(_ connection: NWConnection) {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { [weak self] data, _, isComplete, error in
+                guard let self = self, let data = data else { return }
+                self.received.append(data)
+                if !isComplete, error == nil { self.keepReading(connection) }
+            }
+        }
+
+        var bytes: [UInt8] { queue.sync { Array(received) } }
         var port: NWEndpoint.Port { listener.port! }
         var text: String { queue.sync { String(decoding: received, as: UTF8.self) } }
         var count: Int { queue.sync { connections.count } }
@@ -89,7 +100,7 @@ final class DeferredLookupNoteRequestTests: XCTestCase {
         XCTAssertEqual(answers, [Self.json], "the connection stays open: done without waiting for its end")
         XCTAssertEqual(server.text, "GET /attribution/ip-echo HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n"
             + "X-Datalyr-Ticket: \(Self.ticket)\r\nX-Datalyr-Anonymous-Id: \(Self.anonymousId)\r\n"
-            + "Accept-Encoding: identity\r\n\r\n")
+            + "Accept-Encoding: identity\r\nUser-Agent: DatalyrSDK-iOS/\(DatalyrVersion.current)\r\n\r\n")
     }
 
     func testAnythingButAWhole200IsNothing() async throws {
@@ -118,6 +129,16 @@ final class DeferredLookupNoteRequestTests: XCTestCase {
         }
     }
 
+    func testTheLimitAfterAnAnswerChangesNothing() async throws {
+        let server = try Server(pieces: [Self.answer])
+        defer { server.stop() }
+        let answers = Answers()
+        let request = IPv4NoteRequest(timeLimit: 3) { answers.append($0) }
+        request.start(host: "127.0.0.1", port: server.port, parameters: IPv4Note.onlyIPv4(.tcp)!, headers: Self.headers)
+        try await Task.sleep(nanoseconds: 3_500_000_000)
+        withExtendedLifetime(request) { XCTAssertEqual(answers.all, [Self.json]) }
+    }
+
     func testNoConnectionIsNothingAtOnce() async throws {
         let server = try Server(pieces: [])
         server.stop()
@@ -136,6 +157,55 @@ final class DeferredLookupNoteRequestTests: XCTestCase {
         XCTAssertEqual(server.count, 0)
         let ip = try XCTUnwrap(IPv4Note.parameters()?.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options)
         XCTAssertEqual("\(ip.version)", "\(NWProtocolIP.Options.Version.v4)", "the real request too")
+    }
+
+    /// What the real request offers in its first TLS message, which is readable by anyone.
+    func testTheRealRequestOffersOnlyTLS12AndNewerAndHTTP11() async throws {
+        let server = try Server(pieces: [])
+        defer { server.stop() }
+        let answers = Answers()
+        let request = IPv4NoteRequest(timeLimit: 10) { answers.append($0) }
+        request.start(host: "localhost", port: server.port, parameters: try XCTUnwrap(IPv4Note.parameters()), headers: Self.headers)
+        let deadline = Date().addingTimeInterval(9)
+        while Self.extensions(ofClientHello: server.bytes) == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let offered = try XCTUnwrap(Self.extensions(ofClientHello: server.bytes), "no TLS greeting: \(server.bytes.count) bytes")
+        let versions = try XCTUnwrap(offered[43], "supported_versions").dropFirst()
+        let pairs = stride(from: versions.startIndex, to: versions.endIndex, by: 2).map { Int(versions[$0]) << 8 | Int(versions[$0 + 1]) }
+        // 0x?A?A are place-holders that stand for no version.
+        XCTAssertEqual(Set(pairs.filter { $0 & 0x0F0F != 0x0A0A }), [0x0303, 0x0304], "TLS 1.2 and 1.3")
+        XCTAssertEqual(offered[16].map { String(decoding: $0.dropFirst(3), as: UTF8.self) }, "http/1.1")
+        XCTAssertEqual(offered[0].map { String(decoding: $0.dropFirst(5), as: UTF8.self) }, "localhost", "asked by name")
+        withExtendedLifetime(request) {}
+    }
+
+    /// The extensions by number, or nil while not all of the message is here.
+    private static func extensions(ofClientHello bytes: [UInt8]) -> [Int: [UInt8]]? {
+        var hello: [UInt8] = []
+        var record = 0
+        while record + 5 <= bytes.count {
+            let end = record + 5 + Int(bytes[record + 3]) << 8 + Int(bytes[record + 4])
+            guard bytes[record] == 22, end <= bytes.count else { break }
+            hello += bytes[(record + 5)..<end]
+            record = end
+        }
+        guard hello.count > 4, hello[0] == 1,
+              hello.count >= 4 + Int(hello[1]) << 16 + Int(hello[2]) << 8 + Int(hello[3]) else { return nil }
+        let number = { (at: Int) in Int(hello[at]) << 8 + Int(hello[at + 1]) }
+        var at = 38                          // type, length, version, random
+        at += 1 + Int(hello[at])             // session id
+        at += 2 + number(at)                 // cipher suites
+        at += 1 + Int(hello[at])             // compression
+        let end = at + 2 + number(at)
+        at += 2
+        var found: [Int: [UInt8]] = [:]
+        while at + 4 <= end {
+            let size = number(at + 2)
+            found[number(at)] = Array(hello[(at + 4)..<(at + 4 + size)])
+            at += 4 + size
+        }
+        return found
     }
 
     func testNothingStaysInMemory() async throws {
@@ -170,7 +240,8 @@ final class DeferredLookupNoteRequestTests: XCTestCase {
         let answers = await askPlainly(server)
         XCTAssertEqual(answers, [Self.json])
         XCTAssertTrue(server.text.hasPrefix("GET /attribution/ip-echo HTTP/1.1\r\n"), server.text)
-        for line in ["X-Datalyr-Ticket: \(Self.ticket)", "X-Datalyr-Anonymous-Id: \(Self.anonymousId)", "Accept-Encoding: identity"] {
+        for line in ["X-Datalyr-Ticket: \(Self.ticket)", "X-Datalyr-Anonymous-Id: \(Self.anonymousId)", "Accept-Encoding: identity",
+                     "User-Agent: DatalyrSDK-iOS/\(DatalyrVersion.current)"] {
             XCTAssertTrue(server.text.contains("\r\n\(line)\r\n"), line)
         }
         XCTAssertFalse(server.text.lowercased().contains("api-key"))

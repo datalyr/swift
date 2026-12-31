@@ -155,6 +155,12 @@ final class DeferredLookupIPv4NoteTests: XCTestCase {
         for found in [true, NSNull(), 0] as [Any] {
             XCTAssertNil(IPv4Note.ask(fromLookupAnswer: Self.asks(["found": found])), "\(found)")
         }
+        // As they come from the server, a 1 or 0 can also be read as true or false.
+        for text in [#"{"found":0,"install_alt_ip_shadow":true,"install_alt_ip_ticket":"t1.a.b"}"#,
+                     #"{"found":false,"install_alt_ip_shadow":1,"install_alt_ip_ticket":"t1.a.b"}"#] {
+            let answer = try! JSONSerialization.jsonObject(with: Data(text.utf8)) as! [String: Any]
+            XCTAssertNil(IPv4Note.ask(fromLookupAnswer: answer), text)
+        }
         for key in ["found", "install_alt_ip_shadow", "install_alt_ip_ticket"] {
             var answer = Self.asks()
             answer[key] = nil
@@ -453,6 +459,33 @@ final class DeferredLookupIPv4NoteTests: XCTestCase {
             XCTAssertEqual(sentNotes, [nil], name)
             XCTAssertFalse(used(), name)
         }
+    }
+
+    /// Two lookups wait for their note when the signed-in user leaves: both events are theirs.
+    func testALogoutWhileTwoLookupsWaitSendsBothEventsAsTheUserWhoAsked() async {
+        let notes = Notes(nil, holds: true)
+        let sdk = await launch(notes)
+        await sdk.identify("user_a")
+        let asker = sdk.getAnonymousId()
+        DeferredLookupStub.enqueue(Self.asks())
+        await sdk.runDeferredLookupIfEligible()
+        await waitUntil { notes.asked.count == 1 }
+        let first = sdk.ipv4NoteTask
+        DeferredLookupStub.enqueue(Self.asks(["reason": "no_web_traffic", "install_alt_ip_ticket": Self.ticket(2)]))
+        await sdk.runDeferredLookupIfEligible()
+        await waitUntil { notes.asked.count == 2 }
+        await sdk.reset()
+        await sdk.identify("user_b")
+        XCTAssertEqual(events.count, 0, "both were still waiting")
+        notes.release(0, Self.body("v2.first.x"))
+        await first?.value
+        notes.release(1, Self.body("v2.second.x"))
+        await sdk.ipv4NoteTask?.value
+        XCTAssertEqual(reasons, ["no_candidates", "no_web_traffic"])
+        XCTAssertEqual(events.map(\.userId), ["user_a", "user_a"])
+        XCTAssertEqual(events.map(\.anonymousId), [asker, asker])
+        XCTAssertEqual(sentNotes, [nil, nil])
+        XCTAssertFalse(used())
     }
 
     func testResetWhileTheLookupIsInTheAirMakesNoRequest() async {

@@ -125,6 +125,8 @@ internal enum IPv4Note {
             ("X-Datalyr-Ticket", ticket),
             ("X-Datalyr-Anonymous-Id", anonymousId),
             ("Accept-Encoding", "identity"),
+            // The SDK and its version, nothing about the phone.
+            ("User-Agent", "DatalyrSDK-iOS/\(DatalyrVersion.current)"),
         ]
     }
 
