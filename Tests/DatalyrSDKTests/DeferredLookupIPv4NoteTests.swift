@@ -333,6 +333,114 @@ final class DeferredLookupIPv4NoteTests: XCTestCase {
         for secret in [Self.note, Self.ticket()] { XCTAssertFalse(log.contains(secret)) }
     }
 
+    // MARK: - Background time
+
+    /// Background time as iOS gives it, with the expiry in the test's hands.
+    private final class Awake {
+        private let lock = NSLock()
+        private var expiry: (() -> Void)?
+        private var _log: [String] = []
+        var log: [String] { lock.withLock { _log } }
+        /// What is looked at when the time is given back.
+        var atEnd: () -> String = { "" }
+
+        func begin(_ onExpiry: @escaping () -> Void) -> BackgroundTime? {
+            BackgroundTime(begin: { expire in
+                self.lock.withLock { self.expiry = expire }
+                self.add("begin")
+                return 7
+            }, end: { self.add("end \($0) \(self.atEnd())") }, onExpiry: onExpiry)
+        }
+        func add(_ line: String) { lock.withLock { _log.append(line) } }
+        /// iOS calls this when the time is over. Returns when the handler has.
+        func expire() async {
+            let expiry = lock.withLock { self.expiry }
+            await withCheckedContinuation { done in
+                DispatchQueue.global().async {
+                    expiry?()
+                    done.resume()
+                }
+            }
+        }
+    }
+
+    private func savedEvents() -> [EventPayload] {
+        QueueStore(folder: queueFolder).load().map(\.payload).filter { $0.eventName == "$attribution_match" }
+    }
+
+    /// Like launch(), with background time. It writes down how many events are saved at its end.
+    private func launch(_ notes: Notes, _ awake: Awake) async -> DatalyrSDK {
+        let sdk = await launch(notes)
+        awake.atEnd = { "saved \(self.savedEvents().count)" }
+        notes.onRequest = { awake.add("request") }
+        sdk.noteBackgroundTime = awake.begin
+        return sdk
+    }
+
+    func testTheAppStaysAwakeFromBeforeTheRequestUntilTheEventIsSaved() async {
+        let notes = Notes(nil, holds: true), awake = Awake()
+        let sdk = await launch(notes, awake)
+        DeferredLookupStub.enqueue(Self.asks())
+        await sdk.runDeferredLookupIfEligible()
+        await waitUntil { notes.asked.count == 1 }
+        XCTAssertEqual(awake.log, ["begin", "request"])
+        notes.release(0, Self.body())
+        await sdk.ipv4NoteTask?.value
+        XCTAssertEqual(sentNotes, [Self.note])
+        XCTAssertEqual(awake.log, ["begin", "request", "end 7 saved 1"])
+        await awake.expire()
+        XCTAssertEqual(awake.log.count, 3, "given back once")
+
+        await look(sdk, ["found": false, "reason": "no_candidates"])
+        XCTAssertEqual(awake.log.count, 3, "no request, no background time")
+    }
+
+    func testWhenTheTimeRunsOutTheEventIsSavedAtOnceWithoutTheNote() async {
+        let notes = Notes(nil, holds: true), awake = Awake()
+        let sdk = await launch(notes, awake)
+        DeferredLookupStub.enqueue(Self.asks())
+        await sdk.runDeferredLookupIfEligible()
+        await waitUntil { notes.asked.count == 1 }
+        XCTAssertEqual(savedEvents().count, 0)
+        await awake.expire()
+        XCTAssertEqual(awake.log, ["begin", "request", "end 7 saved 1"], "saved before iOS may suspend the app")
+        XCTAssertEqual(savedEvents().map { text($0, "reason") }, ["no_candidates"])
+        XCTAssertEqual(sentNotes, [nil])
+        notes.release(0, Self.body())
+        await sdk.ipv4NoteTask?.value
+        XCTAssertEqual(sentNotes, [nil], "a later answer changes nothing")
+        XCTAssertEqual(awake.log.count, 3)
+        XCTAssertFalse(used())
+    }
+
+    func testTimeThatRunsOutBeforeTheWaitBeginsIsNotMissed() async {
+        let stop = IPv4Note.Stop()
+        stop.call()
+        let started = Date()
+        let note = await IPv4Note.fetch(IPv4Note.Ask(ticket: Self.ticket(), host: nil), anonymousId: "anon_12345",
+                                        with: { _, _, _ in }, stop: stop)
+        XCTAssertNil(note)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2.5)
+    }
+
+    func testTheTimeIsGivenBackEvenIfSavingHangs() async {
+        let notes = Notes(nil, holds: true), awake = Awake()
+        let sdk = await launch(notes, awake)
+        let hang = DispatchSemaphore(value: 0)
+        sdk.payloadObserverForTesting = { _ in hang.wait() }
+        DeferredLookupStub.enqueue(Self.asks())
+        await sdk.runDeferredLookupIfEligible()
+        await waitUntil { notes.asked.count == 1 }
+        let started = Date()
+        await awake.expire()
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5)
+        XCTAssertEqual(awake.log, ["begin", "request", "end 7 saved 0"])
+        hang.signal()
+        await sdk.ipv4NoteTask?.value
+        XCTAssertEqual(awake.log.count, 3)
+        XCTAssertEqual(savedEvents().count, 1)
+    }
+
     // MARK: - How often
 
     func testNeverAgainOnceANoteIsInASavedEvent() async {

@@ -7,7 +7,7 @@ All notable changes to this project will be documented in this file.
 More installs are tied to their ad when the first try gets no answer. No public function was removed or changed, and there is no new setting. Read the upgrade notes below.
 
 ### Added
-- If the server asks for it when the install lookup finds no match, the SDK makes one extra request to DATALYR over IPv4, used to match an install to its ad tap. It follows the workspace's install-matching setting. `initialize()` does not wait for it.
+- If the server asks for it when the install lookup finds no match, the SDK makes one extra request to DATALYR over IPv4, used to match an install to its ad tap. It follows the workspace's install-matching setting. `initialize()` does not wait for it. `$attribution_match` waits a few seconds at most, and is sent with or without the answer. If the app crashes or is force-quit in those seconds, that event is lost.
 
 ### Changed
 - `ipEchoHost` is no longer used and is marked as deprecated. Setting it has no effect.

@@ -36,7 +36,10 @@ public struct DatalyrConfig {
     public let existingUserHint: (() -> Bool?)?
     /// - Warning: **Ignored.** Never read. No longer needed; setting it has no effect.
     @available(*, deprecated, message: "Ignored: no longer needed. Setting this has no effect.")
-    public let ipEchoHost: String?
+    public var ipEchoHost: String? { ignoredIPEchoHost }
+    /// What the app set, for the note in the log. Not deprecated, so the SDK itself builds
+    /// without a warning about it.
+    internal let ignoredIPEchoHost: String?
 
     public init(
         apiKey: String,
@@ -75,7 +78,7 @@ public struct DatalyrConfig {
         self.autoEventConfig = autoEventConfig
         self.skadTemplate = skadTemplate
         self.existingUserHint = existingUserHint
-        self.ipEchoHost = ipEchoHost
+        self.ignoredIPEchoHost = ipEchoHost
     }
 }
 
