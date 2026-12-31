@@ -496,6 +496,11 @@ internal enum StorageKeys {
     /// written during init regardless of what the lookup did. See AttributionManager.
     static let deferredLookupResolved = "datalyr_deferred_lookup_resolved"
     static let deferredLookupAttempts = "datalyr_deferred_lookup_attempts"
+    /// Whether a lookup request may have reached the server on this install (a yes/no, never
+    /// an id). reset() closes the lookup when it did.
+    static let deferredLookupSent = "datalyr_deferred_lookup_sent"
+    /// Lookup requests made in the first hour after install, whatever came of them.
+    static let deferredLookupFirstHourRequests = "datalyr_deferred_lookup_first_hour_requests"
     /// ATT status (0-3) of the last lookup the server declined with `att_not_authorized`.
     /// When set, a change to authorized re-runs the lookup at once. Absent when the last
     /// answer was anything else.
@@ -509,6 +514,11 @@ internal enum StorageKeys {
     static let installClass = "datalyr_install_class"
     /// Set when this device's first SDK launch was an existing user: its Search Ads data is an old install's.
     static let existingUserInstall = "datalyr_existing_user_install"
+    /// `app_install` went out before Apple answered, and `$asa_attribution` is not saved yet.
+    static let searchAdsEventOwed = "datalyr_search_ads_event_owed"
+    /// Set when a signed-in user left (reset or account switch): a Search Ads answer that comes
+    /// later is not sent as the next user's.
+    static let searchAdsEventDropped = "datalyr_search_ads_event_dropped"
     static let lastAppVersion = "datalyr_last_app_version"
     /// Hash of the last identify() that actually emitted (visitor id, user id,
     /// traits), so a host app calling identify() on every launch/screen does not

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 #if canImport(UIKit)
 import UIKit
@@ -83,6 +84,16 @@ internal class AttributionManager {
     /// persisted stamp is absent or unparseable (install predates this stamp).
     @Locked private var installDate: Date?
     private let storage = DatalyrStorage.shared
+    /// Held while the lookup's marks are read and changed.
+    private let lookupStateLock = NSLock()
+    /// What this launch wrote, by storage key. It wins over storage, so a full or failing
+    /// disk cannot switch off a limit or the rule for reset() (under lookupStateLock).
+    private var lookupMarks: [String: Double] = [:]
+    /// reset() closed the lookup while a request was under way (under lookupStateLock).
+    private var closedByReset = false
+
+    /// Clock for the lookup's time limits. Tests replace it to move time without waiting.
+    var now: () -> Date = { Date() }
 
     /// Initialize attribution tracking
     func initialize() async {
@@ -361,6 +372,8 @@ internal class AttributionManager {
     /// what bounds request volume.
     private static let deferredLookupWindow: TimeInterval = 7 * 24 * 3600
     private static let maxDeferredLookupAttempts = 3
+    /// Asking again while the app is open stops at this many requests in the first hour.
+    private static let maxFirstHourRequests = 6
 
     /// Whether the deferred web→app IP lookup should be attempted now.
     ///
@@ -368,9 +381,7 @@ internal class AttributionManager {
     /// turned on matching without ATT, and such a refusal is refunded, so asking again on
     /// each launch inside the window costs no attempt.
     func shouldAttemptDeferredLookup() async -> Bool {
-        if await storage.getBool(StorageKeys.deferredLookupResolved) == true {
-            return false
-        }
+        guard isDeferredLookupOpen() else { return false }
 
         // An install whose time is unknown cannot be bounded by the match window, and is by
         // definition not a fresh install of this SDK version — nothing to recover.
@@ -379,13 +390,13 @@ internal class AttributionManager {
             return false
         }
 
-        let elapsed = Date().timeIntervalSince(installDate)
+        let elapsed = now().timeIntervalSince(installDate)
         guard elapsed >= 0, elapsed < Self.deferredLookupWindow else {
             debugLog("Deferred lookup not attempted: outside the server's IP match window")
             return false
         }
 
-        let attempts = Int(await storage.getDouble(StorageKeys.deferredLookupAttempts) ?? 0)
+        let attempts = deferredLookupAttempts
         guard attempts < Self.maxDeferredLookupAttempts else {
             debugLog("Deferred lookup not attempted: attempt limit reached (\(attempts))")
             return false
@@ -396,11 +407,89 @@ internal class AttributionManager {
 
     /// False once the server has answered definitively. Gates the timeout retry, which
     /// belongs to an attempt already counted and so skips the attempt cap.
-    func isDeferredLookupOpen() async -> Bool {
-        await storage.getBool(StorageKeys.deferredLookupResolved) != true
+    func isDeferredLookupOpen() -> Bool {
+        lookupStateLock.withLock { lookupMark(StorageKeys.deferredLookupResolved) != 1 }
     }
 
-        /// ATT status of the last `att_not_authorized` answer, or nil when the last answer was
+    private var deferredLookupAttempts: Int {
+        lookupStateLock.withLock { Int(lookupMark(StorageKeys.deferredLookupAttempts) ?? 0) }
+    }
+
+    /// Caller holds lookupStateLock. A stored yes or no reads as 1 or 0.
+    private func lookupMark(_ key: String) -> Double? {
+        lookupMarks[key] ?? storage.getDoubleSync(key)
+    }
+
+    /// Caller holds lookupStateLock.
+    private func setLookupMark(_ key: String, _ value: Double) {
+        lookupMarks[key] = value
+        storage.setDoubleSync(key, value: value)
+    }
+
+    /// Caller holds lookupStateLock.
+    private func setLookupMark(_ key: String, _ value: Bool) {
+        lookupMarks[key] = value ? 1 : 0
+        storage.setBoolSync(key, value: value)
+    }
+
+    /// Whether a failed lookup may be asked again while the app is open: only in the first
+    /// hour after install, inside the limits of any lookup, and at most maxFirstHourRequests.
+    /// It never takes the last attempt: on a network that leads nowhere (a hotel's login page)
+    /// every request fails, and a later launch on a good network must still be able to ask.
+    func mayAskDeferredLookupAgain() async -> Bool {
+        guard let age = installAgeMinutes(), age < DeferredLookup.firstHourMinutes else { return false }
+        let requests = lookupStateLock.withLock { Int(lookupMark(StorageKeys.deferredLookupFirstHourRequests) ?? 0) }
+        guard requests < Self.maxFirstHourRequests,
+              deferredLookupAttempts < Self.maxDeferredLookupAttempts - 1 else { return false }
+        return await shouldAttemptDeferredLookup()
+    }
+
+    /// Called right before a request goes out, so an app that is closed in the middle counts
+    /// as "may have reached the server". Returns what the mark was: an earlier request may
+    /// have reached the server even if this one does not.
+    func markDeferredLookupSent() -> Bool {
+        lookupStateLock.withLock {
+            let before = deferredLookupMayHaveReachedServer
+            closedByReset = false
+            setLookupMark(StorageKeys.deferredLookupSent, true)
+            if let age = installAgeMinutes(), age < DeferredLookup.firstHourMinutes {
+                let requests = lookupMark(StorageKeys.deferredLookupFirstHourRequests) ?? 0
+                setLookupMark(StorageKeys.deferredLookupFirstHourRequests, requests + 1)
+            }
+            return before
+        }
+    }
+
+    /// The request was certainly never sent, or the server declined to look: put the mark
+    /// back. If a reset closed the lookup only because of this request, it is open again.
+    func undoDeferredLookupSent(before: Bool) {
+        lookupStateLock.withLock {
+            setLookupMark(StorageKeys.deferredLookupSent, before)
+            if closedByReset, !before {
+                setLookupMark(StorageKeys.deferredLookupResolved, false)
+            }
+            closedByReset = false
+        }
+    }
+
+    /// reset(): the ids change. After a request that may have left the phone, the lookup is not
+    /// asked again under the new ones.
+    func closeDeferredLookupAtReset() {
+        lookupStateLock.withLock {
+            guard deferredLookupMayHaveReachedServer,
+                  lookupMark(StorageKeys.deferredLookupResolved) != 1 else { return }
+            closedByReset = true
+            setLookupMark(StorageKeys.deferredLookupResolved, true)
+        }
+    }
+
+    /// Caller holds lookupStateLock. Versions before the mark existed only counted attempts.
+    private var deferredLookupMayHaveReachedServer: Bool {
+        lookupMark(StorageKeys.deferredLookupSent).map { $0 == 1 }
+            ?? ((lookupMark(StorageKeys.deferredLookupAttempts) ?? 0) > 0)
+    }
+
+    /// ATT status of the last `att_not_authorized` answer, or nil when the last answer was
     /// anything else (or there was none). Gates only the re-run on ATT grant.
     func deferredLookupRefusedATTStatus() async -> UInt? {
         guard let v = await storage.getDouble(StorageKeys.deferredLookupRefusedATTStatus), v >= 0 else { return nil }
@@ -437,18 +526,23 @@ internal class AttributionManager {
 
     /// Count an issued lookup request. Called before the request goes out so an attempt that
     /// never returns (process killed mid-flight) still consumes budget.
-    func recordDeferredLookupAttempt() async {
-        let attempts = await storage.getDouble(StorageKeys.deferredLookupAttempts) ?? 0
-        await storage.setDouble(StorageKeys.deferredLookupAttempts, value: attempts + 1)
+    func recordDeferredLookupAttempt() {
+        lookupStateLock.withLock {
+            let attempts = lookupMark(StorageKeys.deferredLookupAttempts) ?? 0
+            setLookupMark(StorageKeys.deferredLookupAttempts, attempts + 1)
+        }
     }
 
-    /// Give back the attempt spent on a request the server declined to match only because
-    /// ATT is not authorized yet (`att_not_authorized`). That answer says nothing about
-    /// whether a web touch exists, so it must not use up one of the install's attempts:
-    /// the lookup that runs after the user allows tracking needs that budget.
-    func refundDeferredLookupAttempt() async {
-        let attempts = await storage.getDouble(StorageKeys.deferredLookupAttempts) ?? 0
-        await storage.setDouble(StorageKeys.deferredLookupAttempts, value: max(0, attempts - 1))
+    /// Give back the attempt spent on a request that was never sent (no network), or that the
+    /// server declined to match only because ATT is not authorized yet (`att_not_authorized`).
+    /// Neither says anything about whether a web touch exists, so it must not use up one of
+    /// the install's attempts: the lookup that runs once the network is back, or after the
+    /// user allows tracking, needs that budget.
+    func refundDeferredLookupAttempt() {
+        lookupStateLock.withLock {
+            let attempts = lookupMark(StorageKeys.deferredLookupAttempts) ?? 0
+            setLookupMark(StorageKeys.deferredLookupAttempts, max(0, attempts - 1))
+        }
     }
 
     /// The stored install time (first SDK launch on this install), or nil when unknown.
@@ -461,14 +555,17 @@ internal class AttributionManager {
     /// click has not landed in the analytics store yet.
     func installAgeMinutes() -> Double? {
         guard let installDate = installDate else { return nil }
-        let elapsed = Date().timeIntervalSince(installDate)
+        let elapsed = now().timeIntervalSince(installDate)
         return elapsed >= 0 ? elapsed / 60 : nil
     }
 
     /// Record that the server answered definitively — matched or not. Terminal: a genuine
     /// "no web touch for this IP" must not re-ask on every launch.
-    func markDeferredLookupResolved() async {
-        await storage.setBool(StorageKeys.deferredLookupResolved, value: true)
+    func markDeferredLookupResolved() {
+        lookupStateLock.withLock {
+            closedByReset = false
+            setLookupMark(StorageKeys.deferredLookupResolved, true)
+        }
         debugLog("Deferred lookup resolved; no further attempts this install")
     }
 
@@ -598,8 +695,8 @@ internal class AttributionManager {
 internal enum DeferredLookupDisposition: Equatable {
     /// The server answered definitively (matched or not). No further attempts this install.
     case resolve
-    /// Nothing usable came back (transport error, 5xx, fresh `no_candidates`). The attempt
-    /// stays spent and a later launch inside the window may retry.
+    /// Nothing usable came back (5xx, fresh `no_candidates`). The attempt stays spent and a
+    /// later launch inside the window may retry.
     case retryLater
     /// The server will not match this install until ATT is authorized
     /// (`att_not_authorized`). Not an answer about the install: the attempt is refunded and
@@ -680,12 +777,33 @@ internal enum DeferredLookup {
     /// retry runs in the background after `app_install`, so it never lengthens initialize().
     /// Safe because the request carries `anonymous_id`, so the server
     /// treats the second request as the same device.
-    static let timeoutRetryMaxInstallAgeMinutes: Double = 60
+    static let timeoutRetryMaxInstallAgeMinutes: Double = firstHourMinutes
+
+    /// How long after install a failed lookup is asked again while the app is open.
+    static let firstHourMinutes: Double = 60
 
     static func shouldRetryAfterTimeout(_ error: Error, installAgeMinutes: Double?) -> Bool {
         guard let urlError = error as? URLError, urlError.code == .timedOut else { return false }
         guard let age = installAgeMinutes else { return false }
         return age < timeoutRetryMaxInstallAgeMinutes
+    }
+
+    /// True only when it is certain that the request never left the phone: no network, and it
+    /// had not started. A network can also go away after the request left, with the same error.
+    /// Everything else (a lost connection, a timeout, not known whether it started) may have
+    /// arrived.
+    static func wasNeverSent(_ error: Error, requestStarted: Bool?) -> Bool {
+        guard requestStarted == false, let code = (error as? URLError)?.code else { return false }
+        return code == .notConnectedToInternet || code == .dataNotAllowed
+    }
+
+    /// An event id that is always the same for this event and these ids, so an event that is
+    /// sent twice (after a failed save, or an app that was closed) carries the same id. A hash:
+    /// the anonymous id cannot be read from it. nil without an id.
+    static func fixedEventId(_ eventName: String, anonymousId: String) -> String? {
+        guard !anonymousId.isEmpty else { return nil }
+        let bytes = Array(SHA256.hash(data: Data("\(eventName)|\(anonymousId)".utf8)))
+        return NSUUID(uuidBytes: bytes).uuidString
     }
 
     // MARK: Failure fields
@@ -846,12 +964,14 @@ internal final class DeferredLookupCoordinator {
     private var queued: Pass?
     private var lastObservedATTStatus: UInt?
 
-    /// Run `lookup` if `isEligible` says so, single-flight (see type doc).
-    func run(isEligible: @escaping () async -> Bool, lookup: @escaping () async -> Void) async {
+    /// Run `lookup` if `isEligible` says so, single-flight (see type doc). With `onlyIfIdle`
+    /// the call does nothing while a lookup is in flight, so it never replaces a queued run.
+    func run(onlyIfIdle: Bool = false,
+             isEligible: @escaping () async -> Bool, lookup: @escaping () async -> Void) async {
         var pass: Pass? = (isEligible, lookup)
         let claimed: Bool = lock.withLock {
             if inFlight {
-                queued = pass
+                if !onlyIfIdle { queued = pass }
                 return false
             }
             inFlight = true
@@ -886,5 +1006,23 @@ internal final class DeferredLookupCoordinator {
             guard let previous = previous else { return false }
             return previous != 3 && status == 3
         }
+    }
+}
+
+/// One lookup request, and whether it had begun to leave the phone.
+internal final class LookupRequest: NSObject, URLSessionTaskDelegate {
+    /// nil: not known (before iOS 15, or no report from the system).
+    @Locked private(set) var started: Bool?
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        if #available(iOS 15, macOS 12, *) {
+            return try await URLSession.shared.data(for: request, delegate: self)
+        }
+        return try await URLSession.shared.data(for: request)
+    }
+
+    // Comes before the request's own end.
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        started = metrics.transactionMetrics.contains { $0.requestStartDate != nil }
     }
 }

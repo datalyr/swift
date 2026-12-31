@@ -34,8 +34,18 @@ final class DeferredLookupStub: URLProtocol {
     static func enqueueUnparseable() {
         lock.withLock { _responses.append((-2, [:])) }
     }
+    private static var _held: [() -> Void]?
+    /// Keeps every answer back until releaseAnswers(), however slow the machine is.
+    static func holdAnswers() { lock.withLock { _held = [] } }
+    static func releaseAnswers() {
+        let held: [() -> Void] = lock.withLock {
+            defer { _held = nil }
+            return _held ?? []
+        }
+        held.forEach { $0() }
+    }
     static func reset() {
-        lock.withLock { _bodies = []; _responses = []; _delay = 0; _requestDelays = [:] }
+        lock.withLock { _bodies = []; _responses = []; _delay = 0; _requestDelays = [:]; _held = nil }
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
@@ -87,6 +97,11 @@ final class DeferredLookupStub: URLProtocol {
             client?.urlProtocol(self, didLoad: payload)
             client?.urlProtocolDidFinishLoading(self)
         }
+        let isHeld: Bool = Self.lock.withLock {
+            Self._held?.append(respond)
+            return Self._held != nil
+        }
+        if isHeld { return }
         let delay = requestDelay ?? Self.delay
         if delay > 0 {
             DispatchQueue.global().asyncAfter(deadline: .now() + delay, execute: respond)

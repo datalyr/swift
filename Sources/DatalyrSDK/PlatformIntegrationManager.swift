@@ -93,6 +93,16 @@ internal class PlatformIntegrationManager {
         return asaIntegration?.isAvailable() ?? false
     }
 
+    /// Apple was asked and has not answered yet.
+    func isAppleSearchAdsPending() -> Bool {
+        guard let asa = asaIntegration else { return false }
+        return asa.isAvailable() && !asa.hasFetched()
+    }
+
+    #if DEBUG
+    func setAppleSearchAdsForTesting(_ integration: AppleSearchAdsIntegration) { asaIntegration = integration }
+    #endif
+
     /// Get Apple Search Ads attribution data
     func getAppleSearchAdsAttribution() -> AppleSearchAdsAttribution? {
         return asaIntegration?.getAttributionData()

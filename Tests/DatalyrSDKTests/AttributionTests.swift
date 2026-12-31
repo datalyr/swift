@@ -322,7 +322,7 @@ final class AttributionTests: XCTestCase {
         await launch1.initialize()
         var eligible = await launch1.shouldAttemptDeferredLookup()
         XCTAssertTrue(eligible, "a fresh install must attempt the lookup")
-        await launch1.recordDeferredLookupAttempt()
+        launch1.recordDeferredLookupAttempt()
 
         // Launch 2: first-launch marker is now spent, but no answer was ever received.
         // (The install time is stored in whole milliseconds, so not within the same one.)
@@ -334,7 +334,7 @@ final class AttributionTests: XCTestCase {
         XCTAssertTrue(eligible, "an unanswered lookup must retry on a later launch")
 
         // A definitive server answer is terminal.
-        await launch2.markDeferredLookupResolved()
+        launch2.markDeferredLookupResolved()
         eligible = await launch2.shouldAttemptDeferredLookup()
         XCTAssertFalse(eligible, "a resolved lookup must never be attempted again")
     }
@@ -350,7 +350,7 @@ final class AttributionTests: XCTestCase {
         // Every attempt fails, so only the counter can stop it.
         var attempts = 0
         while await manager.shouldAttemptDeferredLookup() {
-            await manager.recordDeferredLookupAttempt()
+            manager.recordDeferredLookupAttempt()
             attempts += 1
             if attempts > 10 { break }
         }
@@ -361,7 +361,7 @@ final class AttributionTests: XCTestCase {
 
         // Leave the install terminal so unrelated tests that initialize the SDK don't
         // issue a real lookup.
-        await manager.markDeferredLookupResolved()
+        manager.markDeferredLookupResolved()
     }
 
     // MARK: - Apple Search Ads persistence
