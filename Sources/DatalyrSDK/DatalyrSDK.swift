@@ -182,6 +182,16 @@ public class DatalyrSDK {
     internal var lookupRequestStarted: (LookupRequest) -> Bool? = { $0.started }
     /// The request for the IPv4 note. nil: this platform makes none. Replaceable in tests.
     internal var requestIPv4Note: IPv4Note.Request? = IPv4Note.platformRequest
+    /// Background time for the wait for the IPv4 note. nil where there is none to ask for: on a
+    /// Mac and in an app extension. Replaceable in tests.
+    internal var noteBackgroundTime: (_ onExpiry: @escaping () -> Void) -> BackgroundTime? = { onExpiry in
+        #if canImport(UIKit)
+        guard Bundle.main.bundleURL.pathExtension != "appex" else { return nil }
+        return DatalyrSDK.backgroundTime(named: "datalyr.ipv4.note", onExpiry: onExpiry)
+        #else
+        return nil
+        #endif
+    }
 
     /// Internal (not private) so tests can drive an isolated instance; apps use `shared`.
     internal init() {
@@ -824,7 +834,7 @@ public class DatalyrSDK {
         if config.respectDoNotTrack == false {
             ignored.append("respectDoNotTrack (no consent gate exists — collection is NOT limited)")
         }
-        if config.ipEchoHost != nil {
+        if config.ignoredIPEchoHost != nil {
             ignored.append("ipEchoHost (no longer needed)")
         }
         if let auto = config.autoEventConfig {
@@ -1461,8 +1471,20 @@ public class DatalyrSDK {
             )
             return
         }
+        // The app stays awake until the event is saved. If iOS wants the time back first, the
+        // event is saved without the note, and iOS waits for that, but never longer than a second.
+        let stop = IPv4Note.Stop()
+        let isSaved = DispatchSemaphore(value: 0)
+        let time = noteBackgroundTime {
+            stop.call()
+            _ = isSaved.wait(timeout: .now() + 1)
+        }
         let task = Task { [weak self] in
-            let note = await IPv4Note.fetch(ask, anonymousId: asked.identity.anonymousId, with: request)
+            defer {
+                time?.end()
+                isSaved.signal()
+            }
+            let note = await IPv4Note.fetch(ask, anonymousId: asked.identity.anonymousId, with: request, stop: stop)
             await self?.trackAttributionMatchOutcome(
                 askedBy: asked, matched: false, reason: reason, windowMinutes: windowMinutes, extra: extra, note: note
             )
@@ -2006,6 +2028,7 @@ public class DatalyrSDK {
     ) {
         networkReturn.watchesRealNetwork = false
         requestIPv4Note = nil
+        noteBackgroundTime = { _ in nil }
         self.eventQueue = eventQueue
         self.config = config
         self.attributionManager = attributionManager
@@ -3038,17 +3061,24 @@ public class DatalyrSDK {
     /// Flushes inside background time, so iOS does not suspend the app in the middle of a send.
     /// Events are already saved, so anything not sent here goes out later.
     private func flushInBackgroundTime(name: String) {
-        let time = BackgroundTime(
-            begin: { UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: $0).rawValue },
-            end: {
-                let id = UIBackgroundTaskIdentifier(rawValue: $0)
-                if id != .invalid { UIApplication.shared.endBackgroundTask(id) } // .invalid: iOS gave no time
-            }
-        )
+        let time = Self.backgroundTime(named: name)
         Task {
             await flush()
             time.end()
         }
+    }
+
+    /// Not async on purpose: an async function would wait for the main thread here.
+    /// See readUIKitDeviceValues().
+    private static func backgroundTime(named name: String, onExpiry: @escaping () -> Void = {}) -> BackgroundTime {
+        BackgroundTime(
+            begin: { UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: $0).rawValue },
+            end: {
+                let id = UIBackgroundTaskIdentifier(rawValue: $0)
+                if id != .invalid { UIApplication.shared.endBackgroundTask(id) } // .invalid: iOS gave no time
+            },
+            onExpiry: onExpiry
+        )
     }
     
     @objc private func appDidBecomeActive() {

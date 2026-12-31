@@ -79,14 +79,41 @@ internal enum IPv4Note {
 
     // MARK: Asking
 
-    /// The note, or nil after any failure and after the time limit, whatever `request` does.
-    static func fetch(_ ask: Ask, anonymousId: String, with request: Request) async -> String? {
+    /// The note, or nil after any failure, after the time limit and after `stop`, whatever
+    /// `request` does.
+    static func fetch(_ ask: Ask, anonymousId: String, with request: Request, stop: Stop = Stop()) async -> String? {
         let body: String? = await withCheckedContinuation { continuation in
             let answer = FirstAnswer(continuation)
+            stop.whenCalled { answer.give(nil) }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeLimit) { answer.give(nil) }
             request(ask, anonymousId) { answer.give($0) }
         }
         return body.flatMap(note(fromBody:))
+    }
+
+    /// Ends the wait for a note before its time is over.
+    final class Stop: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isCalled = false
+        private var action: (() -> Void)?
+
+        /// Runs `action` when call() is called, or now if it was.
+        func whenCalled(_ action: @escaping () -> Void) {
+            let isLate: Bool = lock.withLock {
+                if !isCalled { self.action = action }
+                return isCalled
+            }
+            if isLate { action() }
+        }
+
+        func call() {
+            let waiting: (() -> Void)? = lock.withLock {
+                isCalled = true
+                defer { action = nil }
+                return action
+            }
+            waiting?()
+        }
     }
 
     /// The first call counts.
