@@ -28,6 +28,7 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         StorageKeys.userId, StorageKeys.userIdProvisional, StorageKeys.userProperties,
         StorageKeys.lastIdentityKey, StorageKeys.anonymousId, StorageKeys.visitorId,
         StorageKeys.attributionData, StorageKeys.firstLaunchTime,
+        StorageKeys.searchAdsEventDropped, "datalyr_app_install_tracked",
     ]
 
     private static func clearStorage() async {
@@ -93,7 +94,7 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         sent("$attribution_match").filter { ($0.eventData?["reason"]?.value as? String) == "request_failed" }.count
     }
     private func attempts() -> Double { DatalyrStorage.shared.getDoubleSync(StorageKeys.deferredLookupAttempts) ?? 0 }
-    private func resolved() -> Bool { DatalyrStorage.shared.getBoolSync(StorageKeys.deferredLookupResolved) ?? false }
+    private func resolved() -> Bool { DatalyrStorage.shared.getDoubleSync(StorageKeys.deferredLookupResolved) == 1 }
 
     private func waitUntil(_ timeout: TimeInterval = 20, _ done: () -> Bool) async {
         let deadline = Date().addingTimeInterval(timeout)
@@ -187,11 +188,21 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         let sdk = await launch()
         XCTAssertEqual(sdk.askAgainGap, 30)
         DeferredLookupStub.enqueue(status: 503, [:])
-        DeferredLookupStub.enqueue(status: 503, [:])
         await sdk.runDeferredLookupIfEligible()
         await sdk.askAgainIfLookupFailed()
         XCTAssertEqual(requests, 1, "too soon after the first request")
+        clock.value = 31
+        await sdk.askAgainIfLookupFailed()
+        XCTAssertEqual(requests, 2)
+    }
 
+    func testTwoForegroundsWithin30SecondsAskOnce() async {
+        let sdk = await launch()
+        DeferredLookupStub.enqueueFailure(.notConnectedToInternet) // costs no try, so tries stay free
+        DeferredLookupStub.enqueue(status: 503, [:])
+        DeferredLookupStub.enqueue(status: 503, [:])
+        await sdk.runDeferredLookupIfEligible()
+        sdk.networkReturn.stop() // the network is not known to be away
         clock.value = 31
         await sdk.askAgainIfLookupFailed()
         XCTAssertEqual(requests, 2)
@@ -215,13 +226,63 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         XCTAssertFalse(resolved(), "a later launch still asks")
     }
 
-    func testAtMostThreeCountedTries() async {
-        let sdk = await launch()
-        for _ in 0..<6 { DeferredLookupStub.enqueue(status: 503, [:]) }
+    /// A network that leads nowhere (a hotel's login page) fails every request. The last try
+    /// is kept for a later launch on a good network.
+    func testAskingAgainLeavesOneTryForALaterLaunch() async {
+        var sdk = await launch()
+        for _ in 0..<2 { DeferredLookupStub.enqueueFailure(.timedOut) }
         await sdk.runDeferredLookupIfEligible()
-        for _ in 0..<5 { await tryEverything(sdk) }
-        XCTAssertEqual(requests, 3)
+        for _ in 0..<4 { await tryEverything(sdk) }
+        XCTAssertEqual(requests, 2)
+        XCTAssertEqual(attempts(), 2)
         XCTAssertFalse(sdk.networkReturn.isWatching)
+
+        sdk = await launch()
+        DeferredLookupStub.enqueue(Self.match)
+        await sdk.runDeferredLookupIfEligible()
+        XCTAssertEqual(requests, 3)
+        XCTAssertEqual(matches.count, 1)
+    }
+
+    /// The limits hold for this launch even when nothing can be stored.
+    func testLimitsHoldWhenStorageFails() async {
+        let loseStorage = { await ATTDeferredLookupTests.clearLookupStorage() }
+        var sdk = await launch()
+        DeferredLookupStub.enqueue(status: 503, [:])
+        DeferredLookupStub.enqueue(status: 503, [:])
+        await sdk.runDeferredLookupIfEligible()
+        for _ in 0..<4 {
+            await loseStorage()
+            await tryEverything(sdk)
+        }
+        XCTAssertEqual(requests, 2, "tries")
+
+        await Self.clearStorage()
+        DeferredLookupStub.reset()
+        clock.value = 0
+        sdk = await launch()
+        for _ in 0..<12 { DeferredLookupStub.enqueueFailure(.notConnectedToInternet) }
+        await sdk.runDeferredLookupIfEligible()
+        for _ in 0..<8 {
+            await loseStorage()
+            let before = requests
+            await tryEverything(sdk)
+            if before < 6 { await waitUntil { self.requests > before } }
+            await settle()
+        }
+        XCTAssertEqual(requests, 6, "requests in the first hour")
+    }
+
+    func testResetRuleHoldsWhenStorageFails() async {
+        let sdk = await launch()
+        DeferredLookupStub.enqueue(status: 503, [:])
+        await sdk.runDeferredLookupIfEligible()
+        await ATTDeferredLookupTests.clearLookupStorage() // "sent" is gone
+        await sdk.reset()
+        await ATTDeferredLookupTests.clearLookupStorage() // "closed" is gone
+        await tryEverything(sdk)
+        await sdk.runDeferredLookupIfEligible()
+        XCTAssertEqual(requests, 1)
     }
 
     func testAtMostSixRequestsInTheFirstHour() async {
@@ -243,11 +304,12 @@ final class DeferredLookupAskAgainTests: XCTestCase {
 
     func testNeverTwoAtOnce() async {
         let sdk = await launch()
+        DeferredLookupStub.enqueueFailure(.notConnectedToInternet)
         DeferredLookupStub.enqueue(status: 503, [:])
         await sdk.runDeferredLookupIfEligible()
+        sdk.networkReturn.stop() // the network is not known to be away
         clock.value = 31
         DeferredLookupStub.holdAnswers()
-        DeferredLookupStub.enqueue(status: 503, [:])
         let first = Task { await sdk.askAgainIfLookupFailed() }
         await waitUntil { self.requests == 2 }
         clock.value = 90
@@ -255,6 +317,7 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         DeferredLookupStub.releaseAnswers()
         await first.value
         XCTAssertEqual(requests, 2, "the second call neither runs nor waits in line")
+        XCTAssertEqual(attempts(), 1, "tries were left, so only the request under way stopped it")
     }
 
     func testAnAnswerIsNotAskedAgain() async {
@@ -316,6 +379,67 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         await sdk.track("later")
         XCTAssertTrue(resolved())
         XCTAssertEqual(QueueStore(folder: queueFolder).load().filter { $0.payload.eventName == "$web_attribution_matched" }.count, 1)
+    }
+
+    /// Sent again after a failed save, or after the app was closed: one event for the server.
+    func testAMatchSentTwiceHasTheSameEventId() async throws {
+        try FileManager.default.createDirectory(at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: folder)
+        for _ in 0..<2 {
+            let sdk = await launch(queueFolder: folder.appendingPathComponent("queue", isDirectory: true))
+            DeferredLookupStub.enqueue(Self.match)
+            await sdk.runDeferredLookupIfEligible()
+        }
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertEqual(Set(matches.map(\.eventId)).count, 1)
+        let id = try XCTUnwrap(matches.first?.eventId)
+        XCTAssertNotNil(UUID(uuidString: id))
+        XCTAssertNil(matches.first?.eventData?["event_id"], "it is the event's id, not a property")
+        XCTAssertNotEqual(id, DeferredLookup.matchEventId(anonymousId: "anon_other"))
+        XCTAssertNil(DeferredLookup.matchEventId(anonymousId: ""))
+    }
+
+    // MARK: - reset() and a Search Ads answer that comes later
+
+    private let searchAds = AppleSearchAdsAttribution(attribution: true, campaignId: 7)
+    private func installWasSent() async {
+        await DatalyrStorage.shared.setString("datalyr_app_install_tracked", value: "2026-12-31T00:00:00.000Z")
+    }
+
+    func testSearchAdsAnswerAfterASignedInUserLeftIsDropped() async {
+        await installWasSent()
+        for leave: (DatalyrSDK) async -> Void in [{ await $0.reset() }, { await $0.identify("user_2") }] {
+            await DatalyrStorage.shared.removeValue(StorageKeys.searchAdsEventDropped)
+            await DatalyrStorage.shared.removeValue(StorageKeys.userId)
+            var sdk = await launch()
+            await sdk.identify("user_1")
+            await leave(sdk)
+            await DatalyrStorage.shared.removeValue(StorageKeys.searchAdsEventDropped) // storage failed
+            await sdk.sendSearchAdsFollowUp(searchAds)
+            XCTAssertEqual(sent("$asa_attribution").count, 0, "in this launch")
+
+            await DatalyrStorage.shared.removeValue(StorageKeys.userId)
+            sdk = await launch()
+            await sdk.identify("user_1")
+            await leave(sdk)
+            sdk = await launch() // closed before Apple answered: the next launch asks Apple again
+            await sdk.sendSearchAdsFollowUp(searchAds)
+            XCTAssertEqual(sent("$asa_attribution").count, 0, "after a relaunch")
+        }
+    }
+
+    func testSearchAdsAnswerIsKeptWhenNobodySignedOut() async {
+        await installWasSent()
+        let sdk = await launch()
+        await sdk.identify("guest", provisional: true)
+        await sdk.reset()
+        await sdk.sendSearchAdsFollowUp(searchAds)
+        XCTAssertEqual(sent("$asa_attribution").map(\.anonymousId), [sdk.getAnonymousId()])
+        await sdk.identify("user_1")
+        await sdk.sendSearchAdsFollowUp(searchAds)
+        XCTAssertEqual(sent("$asa_attribution").last?.userId, "user_1")
+        XCTAssertEqual(sent("$asa_attribution").count, 2)
+        XCTAssertEqual(sent("$asa_attribution").first?.eventData?["asa_campaign_id"]?.value as? Int, 7)
     }
 
     // MARK: - reset()

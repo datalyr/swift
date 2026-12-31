@@ -514,6 +514,9 @@ internal enum StorageKeys {
     static let installClass = "datalyr_install_class"
     /// Set when this device's first SDK launch was an existing user: its Search Ads data is an old install's.
     static let existingUserInstall = "datalyr_existing_user_install"
+    /// Set when a signed-in user left (reset or account switch): a Search Ads answer that comes
+    /// later is not sent as the next user's.
+    static let searchAdsEventDropped = "datalyr_search_ads_event_dropped"
     static let lastAppVersion = "datalyr_last_app_version"
     /// Hash of the last identify() that actually emitted (visitor id, user id,
     /// traits), so a host app calling identify() on every launch/screen does not

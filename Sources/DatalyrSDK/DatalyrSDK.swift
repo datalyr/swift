@@ -340,18 +340,7 @@ public class DatalyrSDK {
         // asa_* keys so the install can still be attributed server-side. Later events get
         // asa_* via the per-event merge; later launches load the persisted payload.
         platformIntegrationManager?.onAppleSearchAdsAttribution = { [weak self] attribution in
-            guard let self = self, let asaData = AppleSearchAdsIntegration.toDictionary(attribution) else { return }
-            Task {
-                let installAlreadySent = await DatalyrStorage.shared.getString("datalyr_app_install_tracked") != nil
-                guard installAlreadySent else { return } // app_install itself will carry asa_*
-                // An existing user's Search Ads answer describes an install from long ago.
-                if self.existingUserInstall { return }
-                var data = asaData
-                if let classification = self.installClassification {
-                    data.merge(classification.eventProperties) { current, _ in current }
-                }
-                await self.track("$asa_attribution", eventData: data)
-            }
+            Task { await self?.sendSearchAdsFollowUp(attribution) }
         }
         await platformIntegrationManager?.initialize(config: config)
 
@@ -441,6 +430,30 @@ public class DatalyrSDK {
         DispatchQueue.main.async { [weak self] in
             self?.delegate?.datalyrDidInitialize()
         }
+    }
+
+    /// Apple's Search Ads answer came after `app_install` was sent: send it as its own event.
+    ///
+    /// Once a signed-in user has left, never: the install was that user's, and the event would
+    /// go out as the next one's. Decided and built under the identity lock, so no reset comes
+    /// in between.
+    internal func sendSearchAdsFollowUp(_ attribution: AppleSearchAdsAttribution) async {
+        guard var data = AppleSearchAdsIntegration.toDictionary(attribution) else { return }
+        let installAlreadySent = await DatalyrStorage.shared.getString("datalyr_app_install_tracked") != nil
+        guard installAlreadySent else { return } // app_install itself will carry asa_*
+        // An existing user's Search Ads answer describes an install from long ago.
+        if existingUserInstall { return }
+        if let classification = installClassification {
+            data.merge(classification.eventProperties) { current, _ in current }
+        }
+        await identityMutex.lock()
+        var payload: EventPayload?
+        if currentIdentity.signedInResets == 0,
+           await DatalyrStorage.shared.getBool(StorageKeys.searchAdsEventDropped) != true {
+            payload = await prepareEvent("$asa_attribution", eventData: data)
+        }
+        await identityMutex.unlock()
+        if let payload = payload { await eventQueue?.enqueue(payload) }
     }
 
     // MARK: - Delegate Notification Helpers
@@ -1074,7 +1087,7 @@ public class DatalyrSDK {
         // (app killed mid-flight, hung connection) must still count against the bound.
         // The one timeout retry belongs to the same attempt and spends nothing.
         if !timeoutRetried {
-            await attributionManager?.recordDeferredLookupAttempt()
+            attributionManager?.recordDeferredLookupAttempt()
         }
 
         if let sentAt = attributionManager?.now() { askAgain.lastRequestAt = sentAt }
@@ -1154,7 +1167,7 @@ public class DatalyrSDK {
                     // them. Stays unresolved and is asked again on the next launch (the
                     // workspace may turn on matching without ATT). Remember the status it
                     // was declined at, so a change to authorized re-runs it at once.
-                    await attributionManager?.refundDeferredLookupAttempt()
+                    attributionManager?.refundDeferredLookupAttempt()
                     await attributionManager?.recordDeferredLookupATTRefusal(status: attStatus)
                     debugLog("Deferred lookup waiting for ATT authorization (att_status \(attStatus))")
                 } else {
@@ -1261,6 +1274,7 @@ public class DatalyrSDK {
             var matchData: EventData = [
                 "match_method": "ip"
             ]
+            matchData["event_id"] = DeferredLookup.matchEventId(anonymousId: asked.anonymousId)
             if let webVisitorId = attribution["visitor_id"] { matchData["web_visitor_id"] = webVisitorId }
             if let webUserId = attribution["user_id"] { matchData["web_user_id"] = webUserId }
             if let fbclid = attribution["fbclid"] { matchData["fbclid"] = fbclid }
@@ -1349,7 +1363,7 @@ public class DatalyrSDK {
             if neverSent {
                 // No network costs no attempt, and a reset leaves the lookup open.
                 attributionManager?.undoDeferredLookupSent(before: sentBefore)
-                if !timeoutRetried { await attributionManager?.refundDeferredLookupAttempt() }
+                if !timeoutRetried { attributionManager?.refundDeferredLookupAttempt() }
             }
             await lookupFailed(neverSent: neverSent)
             if neverSent {
@@ -1563,16 +1577,19 @@ public class DatalyrSDK {
         // All under one lock, so currentIdentity never mixes the old ids with the new ones.
         let newVisitorId = generateUUID()
         let newAnonymousId = "anon_\(generateUUID())"
-        identityStateLock.withLock {
-            if _currentUserId != nil, !_currentUserIsProvisional { _signedInResets += 1 }
+        let signedOut: Bool = identityStateLock.withLock {
+            let wasSignedIn = _currentUserId != nil && !_currentUserIsProvisional
+            if wasSignedIn { _signedInResets += 1 }
             _currentUserId = nil
             _currentUserIsProvisional = false
             _identityGeneration += 1
             userProperties.removeAll()
             visitorId = newVisitorId
             anonymousId = newAnonymousId
+            return wasSignedIn
         }
         attributionManager?.closeDeferredLookupAtReset()
+        if signedOut { await DatalyrStorage.shared.setBool(StorageKeys.searchAdsEventDropped, value: true) }
 
         // Generate a new session ID
         sessionId = await refreshSessionId()
@@ -1826,7 +1843,7 @@ public class DatalyrSDK {
         return Task { [weak self] in
             guard let self = self else { return }
             await self.deferredLookupCoordinator.run(
-                isEligible: { await manager.isDeferredLookupOpen() },
+                isEligible: { manager.isDeferredLookupOpen() },
                 lookup: { [weak self] in await self?.fetchDeferredWebAttribution(isTimeoutRetry: true) }
             )
         }

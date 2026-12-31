@@ -7,11 +7,12 @@ All notable changes to this project will be documented in this file.
 No public function was removed or changed.
 
 ### Fixed
-- The install lookup is asked again while the app is open when it got no usable answer: when the network comes back, or when the app comes to the front. Only in the first hour after install, at least 30 seconds apart, and no more after 3 counted tries or 6 requests. `initialize()` does not wait for it.
+- The install lookup is asked again while the app is open when it got no usable answer: when the network comes back, or when the app comes to the front. Only in the first hour after install, at least 30 seconds apart, at most 6 requests. The last of the 3 tries is kept for a later launch. `initialize()` does not wait for it.
 - A lookup that could not be sent because the phone had no network no longer counts as one of the 3 tries. Only the first one of each launch is reported.
-- A match is saved before the lookup is marked as done, so closing the app at that moment no longer loses it.
+- A match is saved before the lookup is marked as done, so closing the app at that moment no longer loses it. If it is sent twice, both copies carry the same event id.
 - `reset()` while the lookup is under way no longer drops a match. If a user was signed in, it is sent under the ids that asked, and nothing of it reaches the next user. If nobody was signed in, it is sent under the new ids.
 - After `reset()` the lookup is not asked again if an earlier request may have reached the server. Only a yes or no is kept for this, no id.
+- `$asa_attribution` is no longer sent as the next user's when Apple answers after a signed-in user has left.
 
 ## [2.5.1] - 2026-12-29
 

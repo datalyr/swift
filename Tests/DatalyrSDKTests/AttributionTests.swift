@@ -322,7 +322,7 @@ final class AttributionTests: XCTestCase {
         await launch1.initialize()
         var eligible = await launch1.shouldAttemptDeferredLookup()
         XCTAssertTrue(eligible, "a fresh install must attempt the lookup")
-        await launch1.recordDeferredLookupAttempt()
+        launch1.recordDeferredLookupAttempt()
 
         // Launch 2: first-launch marker is now spent, but no answer was ever received.
         // (The install time is stored in whole milliseconds, so not within the same one.)
@@ -350,7 +350,7 @@ final class AttributionTests: XCTestCase {
         // Every attempt fails, so only the counter can stop it.
         var attempts = 0
         while await manager.shouldAttemptDeferredLookup() {
-            await manager.recordDeferredLookupAttempt()
+            manager.recordDeferredLookupAttempt()
             attempts += 1
             if attempts > 10 { break }
         }

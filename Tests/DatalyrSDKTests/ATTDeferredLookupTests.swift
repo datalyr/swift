@@ -109,8 +109,8 @@ final class ATTDeferredLookupTests: XCTestCase {
         for _ in 0..<10 {
             let eligible = await manager.shouldAttemptDeferredLookup()
             XCTAssertTrue(eligible)
-            await manager.recordDeferredLookupAttempt()
-            await manager.refundDeferredLookupAttempt()
+            manager.recordDeferredLookupAttempt()
+            manager.refundDeferredLookupAttempt()
         }
         let attemptCount = await DatalyrStorage.shared.getDouble(StorageKeys.deferredLookupAttempts) ?? 0
         XCTAssertEqual(attemptCount, 0)
@@ -118,13 +118,13 @@ final class ATTDeferredLookupTests: XCTestCase {
         XCTAssertFalse(resolved)
 
         // A real failure still counts.
-        await manager.recordDeferredLookupAttempt()
+        manager.recordDeferredLookupAttempt()
         let afterFailure = await DatalyrStorage.shared.getDouble(StorageKeys.deferredLookupAttempts) ?? 0
         XCTAssertEqual(afterFailure, 1)
 
         // Refund never goes below zero.
         await DatalyrStorage.shared.removeValue(StorageKeys.deferredLookupAttempts)
-        await manager.refundDeferredLookupAttempt()
+        manager.refundDeferredLookupAttempt()
         let floor = await DatalyrStorage.shared.getDouble(StorageKeys.deferredLookupAttempts) ?? 0
         XCTAssertEqual(floor, 0)
 
