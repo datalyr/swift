@@ -2,9 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [2.6.0] - 2026-12-31
 
-No public function was removed or changed.
+More installs are tied to their ad when the first try gets no answer. No public function was removed or changed, and there is no new setting. Read the upgrade notes below.
 
 ### Added
 - If the server asks for it when the install lookup finds no match, the SDK makes one extra request to DATALYR over IPv4, used to match an install to its ad tap. It follows the workspace's install-matching setting. `initialize()` does not wait for it.
@@ -22,6 +22,17 @@ No public function was removed or changed.
 - After `reset()` the lookup is not asked again if an earlier request may have reached the server. Only a yes or no is kept for this, no id.
 - `$asa_attribution` is no longer sent as the next user's when Apple answers after a signed-in user has left.
 - `$asa_attribution` is sent by the next launch if the app was closed after Apple answered and before the event was saved.
+
+### Upgrade notes
+- Set the new version, build the app again and release it.
+- Remove `ipEchoHost` if you set it.
+- Check reports and filters that use `locale` of `$attribution_match`: its form changed.
+- Test before you release: a first install, sign-in, sign-out and a purchase.
+- Coming from an older version: also read [2.5.0](#250---2026-12-23) (types of event properties, privacy manifest), [2.3.0](#230---2026-11-25) (`useServerTracking: false`) and [2.2.0](#220---2026-10-30) (who counts as an install). Before 2.2.0, read every entry marked in bold.
+
+### Known limits
+- With the phone's storage full at sign-out and the app then closed, the next launch can ask the install lookup for the next user.
+- When the server asks for the extra request and the app is closed before the answer is there, that `$attribution_match` is not sent.
 
 ## [2.5.1] - 2026-12-29
 
