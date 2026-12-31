@@ -95,7 +95,7 @@ final class DeferredLookupAskAgainTests: XCTestCase {
     private func attempts() -> Double { DatalyrStorage.shared.getDoubleSync(StorageKeys.deferredLookupAttempts) ?? 0 }
     private func resolved() -> Bool { DatalyrStorage.shared.getBoolSync(StorageKeys.deferredLookupResolved) ?? false }
 
-    private func waitUntil(_ timeout: TimeInterval = 5, _ done: () -> Bool) async {
+    private func waitUntil(_ timeout: TimeInterval = 20, _ done: () -> Bool) async {
         let deadline = Date().addingTimeInterval(timeout)
         while !done() && Date() < deadline { try? await Task.sleep(nanoseconds: 10_000_000) }
     }
@@ -105,13 +105,13 @@ final class DeferredLookupAskAgainTests: XCTestCase {
     /// Runs the lookup, calls reset() while the request is under way, and waits for the answer.
     private func lookupWithResetInTheAir(_ sdk: DatalyrSDK) async {
         let before = requests
-        DeferredLookupStub.delay = 0.7
+        DeferredLookupStub.holdAnswers()
         let lookup = Task { await sdk.runDeferredLookupIfEligible() }
         await waitUntil { self.requests > before }
         XCTAssertEqual(requests, before + 1, "the request is in the air")
         await sdk.reset()
+        DeferredLookupStub.releaseAnswers()
         await lookup.value
-        DeferredLookupStub.delay = 0
     }
 
     /// Both chances to ask again, long after the last request.
@@ -148,14 +148,14 @@ final class DeferredLookupAskAgainTests: XCTestCase {
 
     func testNetworkThatReturnsTooSoonIsUsedWhenTheWaitIsOver() async {
         let sdk = await launch()
-        sdk.askAgainGap = 1.5
+        sdk.askAgainGap = 1
         DeferredLookupStub.enqueueFailure(.notConnectedToInternet)
+        let started = Date()
         await sdk.runDeferredLookupIfEligible()
         sdk.networkReturn.update(online: true)
-        await settle()
-        XCTAssertEqual(requests, 1, "not before the wait is over")
         await waitUntil { self.requests == 2 }
         XCTAssertEqual(requests, 2)
+        XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(started), 1, "not before the wait is over")
     }
 
     func testOfflineFailuresCostNoTryAndAreReportedOncePerLaunch() async {
@@ -233,7 +233,7 @@ final class DeferredLookupAskAgainTests: XCTestCase {
             let before = requests
             sdk.networkReturn.update(online: false)
             sdk.networkReturn.update(online: true)
-            await waitUntil(0.5) { self.requests > before }
+            if before < 6 { await waitUntil { self.requests > before } }
             await settle()
         }
         XCTAssertEqual(requests, 6)
@@ -246,12 +246,13 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         DeferredLookupStub.enqueue(status: 503, [:])
         await sdk.runDeferredLookupIfEligible()
         clock.value = 31
-        DeferredLookupStub.delay = 0.7
+        DeferredLookupStub.holdAnswers()
         DeferredLookupStub.enqueue(status: 503, [:])
         let first = Task { await sdk.askAgainIfLookupFailed() }
         await waitUntil { self.requests == 2 }
         clock.value = 90
         await sdk.askAgainIfLookupFailed()
+        DeferredLookupStub.releaseAnswers()
         await first.value
         XCTAssertEqual(requests, 2, "the second call neither runs nor waits in line")
     }
@@ -439,12 +440,13 @@ final class DeferredLookupAskAgainTests: XCTestCase {
     func testSignInAndResetInTheAirSendsUnderTheIdsThatAsked() async {
         let sdk = await launch()
         let before = sdk.getAnonymousId()
-        DeferredLookupStub.delay = 0.7
+        DeferredLookupStub.holdAnswers()
         DeferredLookupStub.enqueue(Self.match)
         let lookup = Task { await sdk.runDeferredLookupIfEligible() }
         await waitUntil { self.requests == 1 }
         await sdk.identify("user_1")
         await sdk.reset()
+        DeferredLookupStub.releaseAnswers()
         await lookup.value
         XCTAssertEqual(matches.map(\.anonymousId), [before])
         XCTAssertNil(matches.first?.userId)
@@ -496,6 +498,7 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         await lookupWithResetInTheAir(sdk)
         XCTAssertFalse(resolved())
         await tryEverything(sdk)
+        await waitUntil { self.requests == 2 }
         XCTAssertEqual(requests, 2)
         XCTAssertEqual(askedIds.last, sdk.getAnonymousId())
     }

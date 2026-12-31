@@ -842,7 +842,7 @@ final class IdentityProvisionalTests: XCTestCase {
         let visitorBefore = sdk.getStatus().visitorId
         let rc = Box<[[String: String]]>([])
         sdk.syncRevenueCatAttributes { rc.value.append($0) }
-        DeferredLookupStub.delay = 1
+        DeferredLookupStub.holdAnswers()
         DeferredLookupStub.enqueue([
             "found": true,
             "attribution": ["visitor_id": "web-visitor-old", "fbclid": "FB_OLD_INSTALL"],
@@ -855,6 +855,7 @@ final class IdentityProvisionalTests: XCTestCase {
         XCTAssertEqual(DeferredLookupStub.bodies.count, 1, "lookup in flight")
         await sdk.reset()
         await sdk.identify("user-new")
+        DeferredLookupStub.releaseAnswers()
         await lookup.value
         await drainMain()
 
