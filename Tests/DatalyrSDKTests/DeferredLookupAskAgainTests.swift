@@ -62,8 +62,7 @@ final class DeferredLookupAskAgainTests: XCTestCase {
 
     /// A "launch" over the same storage. `queueFolder` gives it a real event queue that is
     /// offline, so its events stay on disk.
-    private func launch(queueFolder: URL? = nil, searchAds: AppleSearchAdsIntegration? = nil,
-                        ipEchoHost: String? = nil) async -> DatalyrSDK {
+    private func launch(queueFolder: URL? = nil, searchAds: AppleSearchAdsIntegration? = nil) async -> DatalyrSDK {
         let clock = self.clock, att = self.att, payloads = self.payloads, beforeSending = self.beforeSending
         let manager = AttributionManager()
         manager.now = { Date().addingTimeInterval(clock.value) }
@@ -87,7 +86,7 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         let sdk = DatalyrSDK()
         sdk.payloadObserverForTesting = { payloads.append($0) }
         sdk.configureForDeferredLookupTesting(
-            config: DatalyrConfig(apiKey: "dk_test", ipEchoHost: ipEchoHost),
+            config: DatalyrConfig(apiKey: "dk_test"),
             attributionManager: manager,
             platformIntegrationManager: platform,
             eventQueue: queue
@@ -617,22 +616,20 @@ final class DeferredLookupAskAgainTests: XCTestCase {
         }
     }
 
-    func testAMissThatWaitedForTheIPEchoGoesToWhoeverAsked() async {
-        URLProtocol.registerClass(IPEchoStub.self)
-        IPEchoStub.reset()
-        defer {
-            URLProtocol.unregisterClass(IPEchoStub.self)
-            IPEchoStub.reset()
-        }
-        IPEchoStub.answer(status: 404, ["error": "Not found"], delay: 1)
-        let sdk = await launch(ipEchoHost: "v4.echo.example")
+    func testAMissThatWaitedForTheIPv4NoteGoesToWhoeverAsked() async {
+        let sdk = await launch()
+        let waiting = Box<((String?) -> Void)?>(nil)
+        sdk.requestIPv4Note = { _, _, completion in waiting.value = completion }
         await sdk.identify("user_1")
         let before = sdk.getAnonymousId()
-        DeferredLookupStub.enqueue(["found": false, "reason": "no_web_traffic", "install_alt_ip_shadow": true])
+        DeferredLookupStub.enqueue(["found": false, "reason": "no_web_traffic",
+                                    "install_alt_ip_shadow": true, "install_alt_ip_ticket": "t1.a.b"])
         await sdk.runDeferredLookupIfEligible()
+        await waitUntil { waiting.value != nil }
         await sdk.reset()
         await sdk.identify("user_2")
-        await sdk.ipEchoMissTask?.value
+        waiting.value?(nil)
+        await sdk.ipv4NoteTask?.value
         XCTAssertEqual(outcomes.map(\.anonymousId), [before])
         XCTAssertEqual(outcomes.first?.userId, "user_1")
     }

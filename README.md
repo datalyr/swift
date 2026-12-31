@@ -141,6 +141,12 @@ If your app shows the prompt itself, call `await DatalyrSDK.shared.updateTrackin
 
 If your app uses RevenueCat or Superwall, connect their webhooks to DATALYR for subscription revenue. Do not send that revenue with `trackPurchase()`.
 
+### What the SDK sends
+
+- **Events**: the ones you track and the automatic ones, with details of the app and the phone, such as version, model, time zone and language.
+- **The install lookup**: after an install, the SDK asks DATALYR which web visit or ad tap led to it. It sends the system version, phone model, time zone, language, tracking permission, the time of the install and the SDK's own anonymous ID.
+- **One extra request over IPv4**, if the server asks for it. It is used to match an install to its ad tap, and follows your workspace's install-matching setting.
+
 ## Check it works
 
 1. Delete the app from a test device or simulator.

@@ -34,10 +34,8 @@ public struct DatalyrConfig {
     /// before it shipped DATALYR (e.g. a stored login token or a finished onboarding).
     /// Read once, on the first SDK launch only. Return nil when you cannot tell.
     public let existingUserHint: (() -> Bool?)?
-    /// Optional: an IPv4-only hostname (no scheme, no path) that serves DATALYR's IP echo
-    /// (`GET /attribution/ip-echo`). nil or empty (the default) turns the echo off and the
-    /// SDK makes no such request. Even when set, the SDK asks only when the install
-    /// lookup's own answer says the workspace has it on (see `DeferredLookup`).
+    /// - Warning: **Ignored.** Never read. No longer needed; setting it has no effect.
+    @available(*, deprecated, message: "Ignored: no longer needed. Setting this has no effect.")
     public let ipEchoHost: String?
 
     public init(
