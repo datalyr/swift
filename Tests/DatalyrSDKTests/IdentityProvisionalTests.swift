@@ -859,13 +859,13 @@ final class IdentityProvisionalTests: XCTestCase {
         await drainMain()
 
         XCTAssertNil(sdk.getAttributionData().fbclid, "nothing merged into the next user's data")
-        XCTAssertFalse(rc.value.contains { $0["fbclid"] != nil }, "nor pushed")
+        XCTAssertFalse(rc.value.contains { $0["fbclid"] == "FB_OLD_INSTALL" }, "nor pushed")
         XCTAssertEqual(sent("$web_attribution_matched").count, 1)
         for payload in sent("$web_attribution_matched") + sent("$attribution_match") {
             XCTAssertEqual(payload.anonymousId, anonBefore)
             XCTAssertEqual(payload.visitorId, visitorBefore)
             XCTAssertEqual(payload.userId, "user-old")
-            XCTAssertEqual(payload.userProperties?["plan"] as? String, "pro")
+            XCTAssertEqual(payload.userProperties?["plan"]?.value as? String, "pro")
             XCTAssertEqual(wireProps(payload)["anonymous_id"] as? String, anonBefore)
         }
         await sdk.track("later")

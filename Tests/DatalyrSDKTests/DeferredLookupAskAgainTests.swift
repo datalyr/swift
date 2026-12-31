@@ -90,7 +90,7 @@ final class DeferredLookupAskAgainTests: XCTestCase {
     private func sent(_ name: String) -> [EventPayload] { payloads.value.filter { $0.eventName == name } }
     private var matches: [EventPayload] { sent("$web_attribution_matched") }
     private var failures: Int {
-        sent("$attribution_match").filter { ($0.eventData?["reason"] as? String) == "request_failed" }.count
+        sent("$attribution_match").filter { ($0.eventData?["reason"]?.value as? String) == "request_failed" }.count
     }
     private func attempts() -> Double { DatalyrStorage.shared.getDoubleSync(StorageKeys.deferredLookupAttempts) ?? 0 }
     private func resolved() -> Bool { DatalyrStorage.shared.getBoolSync(StorageKeys.deferredLookupResolved) ?? false }
