@@ -170,8 +170,11 @@ internal class DatalyrEventQueue {
     
     /// Saves an event and returns. Sending happens in the background, so the caller never
     /// waits for the network; the returned task is that send (tests await it).
+    ///
+    /// `onceSaved` runs only when the event is on disk: before this returns, or after a later
+    /// save if this one fails (a full disk). Never if the app ends before that.
     @discardableResult
-    func enqueue(_ payload: EventPayload) async -> Task<Void, Never>? {
+    func enqueue(_ payload: EventPayload, onceSaved: (() -> Void)? = nil) async -> Task<Void, Never>? {
         var queuedEvent = QueuedEvent(payload: payload)
         // A save made before the stored events are loaded would replace them.
         await waitForInitialization()
@@ -210,7 +213,7 @@ internal class DatalyrEventQueue {
         }
 
         // Persist to storage (outside lock)
-        persistQueue()
+        persistQueue(then: onceSaved)
         await makeRoomForLargeEvents()
 
         // Send right away if online

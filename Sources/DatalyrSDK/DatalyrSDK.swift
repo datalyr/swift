@@ -79,6 +79,29 @@ public class DatalyrSDK {
     /// its result, so a reply that lands after a logout/switch is dropped.
     private var _identityGeneration = 0
     private var identityGeneration: Int { identityStateLock.withLock { _identityGeneration } }
+    /// The resets among them that signed a user out (a pre-login id is not a signed-in user).
+    private var _signedInResets = 0
+
+    /// The ids and the user that an event goes out under.
+    private struct EventIdentity {
+        let visitorId: String
+        let anonymousId: String
+        let sessionId: String
+        let userId: String?
+        let provisional: Bool
+        let userProperties: UserProperties
+        /// `_signedInResets` at that moment.
+        let signedInResets: Int
+    }
+
+    /// Everything at one moment: reset() changes the ids and the user under the same lock.
+    private var currentIdentity: EventIdentity {
+        identityStateLock.withLock {
+            EventIdentity(visitorId: visitorId, anonymousId: anonymousId, sessionId: sessionId,
+                          userId: _currentUserId, provisional: _currentUserIsProvisional,
+                          userProperties: userProperties, signedInResets: _signedInResets)
+        }
+    }
     private func setCurrentUser(_ id: String?, provisional: Bool) {
         identityStateLock.withLock {
             _currentUserId = id
@@ -121,6 +144,19 @@ public class DatalyrSDK {
     internal let deferredLookupCoordinator = DeferredLookupCoordinator()
     /// Set by a first-hour lookup timeout; consumed by startOwedTimeoutRetry(). Under preInitLock.
     private var owesTimeoutRetry = false
+
+    /// Asking a failed lookup again while the app is open. In memory: a new launch asks anyway.
+    private struct AskAgainState {
+        /// The last request got no usable answer.
+        var lastFailed = false
+        var lastRequestAt: Date?
+        /// Only the first request without a network is reported per launch.
+        var reportedOffline = false
+    }
+    @Locked private var askAgain = AskAgainState()
+    internal let networkReturn = NetworkReturn()
+    /// Seconds between two requests when a failed lookup is asked again. Tests shorten it.
+    internal var askAgainGap: TimeInterval = 30
 
     /// Internal (not private) so tests can drive an isolated instance; apps use `shared`.
     internal init() {
@@ -231,7 +267,7 @@ public class DatalyrSDK {
             // theirs, so the IP lookup would only risk pinning a stranger's click on them.
             if installClassification?.type == .existingUser {
                 await attributionManager?.markExistingUserLaunch()
-                await attributionManager?.markDeferredLookupResolved()
+                attributionManager?.markDeferredLookupResolved()
             }
         }
 
@@ -465,7 +501,9 @@ public class DatalyrSDK {
     /// Split from track() so identify/alias can build `$identify`/`$alias` under the
     /// identity lock (capturing the ids, user and provisional flag of that moment) and
     /// enqueue after releasing it: a save to disk must not hold up a logout reset().
-    private func prepareEvent(_ eventName: String, eventData: EventData?) async -> EventPayload? {
+    /// `earlier` is the identity before a reset, for an event that still belongs to it.
+    private func prepareEvent(_ eventName: String, eventData: EventData?,
+                              as earlier: EventIdentity? = nil) async -> EventPayload? {
         guard validateEventName(eventName) else {
             errorLog("Invalid event name: \(eventName)")
             return nil
@@ -484,7 +522,7 @@ public class DatalyrSDK {
         // gets their session rotated mid-engagement the moment they cross 30 min of age.
         await DatalyrStorage.shared.setDouble(StorageKeys.sessionTimestamp, value: Date().timeIntervalSince1970)
 
-        let payload = await createEventPayload(eventName: eventName, eventData: eventData)
+        let payload = await createEventPayload(eventName: eventName, eventData: eventData, as: earlier)
         #if DEBUG
         trackObserverForTesting?(eventName, eventData)
         payloadObserverForTesting?(payload)
@@ -972,12 +1010,14 @@ public class DatalyrSDK {
     /// (see AttributionManager.shouldAttemptDeferredLookup).
     ///
     /// Every exit path either marks the lookup resolved (the server answered) or leaves it
-    /// eligible for a later launch (nothing reached the server / nothing usable came back).
-    /// Call through runDeferredLookupIfEligible(), which keeps it single-flight.
-    private func fetchDeferredWebAttribution(isTimeoutRetry timeoutRetried: Bool = false) async {
-        // A reset (logout / account switch) during the request makes the answer belong to
-        // the identity before it: checked again right before the merge.
-        let generation = identityGeneration
+    /// open (nothing reached the server / nothing usable came back). An open lookup that
+    /// failed is asked again while the app is open in the first hour (see
+    /// askAgainIfLookupFailed), and at a later launch.
+    ///
+    /// A reset during the request does not lose a match: see "Whose match is it" below.
+    /// Call through DeferredLookupCoordinator.run, which keeps it single-flight.
+    private func fetchDeferredWebAttribution(isTimeoutRetry timeoutRetried: Bool = false,
+                                             isAskedAgain: Bool = false) async {
         guard let apiKey = config?.apiKey else {
             // Not an answer from the server — a later launch with a configured key retries.
             errorLog("API key not available for deferred attribution fetch — web→app match skipped")
@@ -1007,13 +1047,22 @@ public class DatalyrSDK {
         // installs only with tracking allowed decides on exactly this value.
         let attStatus = refreshATTStatus().status
         let deviceInfo = getDeviceInfo()
+
+        // The ids that ask, and the mark that a request may reach the server, in one step for
+        // reset(): it runs either before both (this request carries the new ids) or after both
+        // (it sees the mark).
+        await identityMutex.lock()
+        let asked = currentIdentity
+        let sentBefore = attributionManager?.markDeferredLookupSent() ?? false
+        await identityMutex.unlock()
+
         let body = DeferredLookup.requestBody(
             osVersion: deviceInfo.osVersion,
             deviceModel: deviceInfo.model,
             timezone: deviceInfo.timezone,
             language: Locale.preferredLanguages.first,
             attStatus: attStatus,
-            anonymousId: anonymousId,
+            anonymousId: asked.anonymousId,
             // install_time rides on the same opt-in as the IP echo (ipEchoHost set), so a
             // default config sends exactly the lookup body it sent before.
             installTime: DeferredLookup.sendsInstallTime(ipEchoHost: config?.ipEchoHost)
@@ -1028,6 +1077,8 @@ public class DatalyrSDK {
             await attributionManager?.recordDeferredLookupAttempt()
         }
 
+        if let sentAt = attributionManager?.now() { askAgain.lastRequestAt = sentAt }
+
         // every lookup that gets no usable answer is reported with how long it took.
         let startedAt = Date()
         let elapsedMs = { Int((Date().timeIntervalSince(startedAt) * 1000).rounded()) }
@@ -1036,7 +1087,8 @@ public class DatalyrSDK {
             let (data, response) = try await URLSession.shared.data(for: request)
 
             guard let httpResponse = response as? HTTPURLResponse else {
-                errorLog("Deferred attribution lookup got a non-HTTP response — retrying on a later launch")
+                errorLog("Deferred attribution lookup got a non-HTTP response — it will be asked again")
+                await lookupFailed(neverSent: false)
                 await trackAttributionMatchOutcome(
                     matched: false, reason: "request_failed", windowMinutes: nil,
                     extra: DeferredLookup.failureFieldsForNonHTTPResponse()
@@ -1051,11 +1103,14 @@ public class DatalyrSDK {
                 // this install — a disabled route (410), a rejected key (401) or a malformed
                 // request will not start working inside the match window.
                 let retryable = DeferredLookup.disposition(forHTTPStatus: httpResponse.statusCode) == .retryLater
-                if !retryable {
-                    await attributionManager?.markDeferredLookupResolved()
+                if retryable {
+                    await lookupFailed(neverSent: false)
+                } else {
+                    attributionManager?.markDeferredLookupResolved()
+                    lookupAnswered()
                 }
                 errorLog("Deferred attribution lookup failed with status \(httpResponse.statusCode)"
-                    + (retryable ? " — retrying on a later launch" : " — not retryable"))
+                    + (retryable ? " — it will be asked again" : " — not retryable"))
                 await trackAttributionMatchOutcome(
                     matched: false, reason: "request_failed", windowMinutes: nil,
                     extra: DeferredLookup.failureFields(forHTTPStatus: httpResponse.statusCode)
@@ -1069,7 +1124,8 @@ public class DatalyrSDK {
             // body or an HTML error page served as 200 is not an answer, and must not burn
             // the install's one shot at the bridge.
             guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                errorLog("Deferred attribution lookup returned an unparseable body — retrying on a later launch")
+                errorLog("Deferred attribution lookup returned an unparseable body — it will be asked again")
+                await lookupFailed(neverSent: false)
                 await trackAttributionMatchOutcome(
                     matched: false, reason: "request_failed", windowMinutes: nil,
                     extra: DeferredLookup.failureFieldsForUnreadableBody()
@@ -1078,6 +1134,8 @@ public class DatalyrSDK {
                 )
                 return
             }
+
+            lookupAnswered()
 
             // A parsed 200 is the server's definitive answer, matched or not — except
             // `att_not_authorized` (no answer until ATT is allowed) and a fresh
@@ -1088,6 +1146,8 @@ public class DatalyrSDK {
             let installAge = attributionManager?.installAgeMinutes()
             let disposition = DeferredLookup.disposition(forBody: json, installAgeMinutes: installAge)
             if disposition == .awaitingATT {
+                // The server did not look, so a reset leaves the lookup open.
+                attributionManager?.undoDeferredLookupSent(before: sentBefore)
                 if attStatus != 3 {
                     // The server did not look, so this request must not count against the
                     // install's attempts — the lookup after the user allows tracking needs
@@ -1115,15 +1175,13 @@ public class DatalyrSDK {
             }
             // Any other parsed answer replaces an earlier ATT refusal.
             await attributionManager?.clearDeferredLookupATTRefusal()
-            switch disposition {
-            case .resolve:
-                await attributionManager?.markDeferredLookupResolved()
-            case .retryLater, .awaitingATT:
-                break
+            // A match is resolved only once its event is saved (at the end). Everything else now.
+            let match = (json["found"] as? Bool) == true ? json["attribution"] as? [String: Any] : nil
+            if match == nil, disposition == .resolve {
+                attributionManager?.markDeferredLookupResolved()
             }
 
-            guard let found = json["found"] as? Bool, found,
-                  let attribution = json["attribution"] as? [String: Any] else {
+            guard let attribution = match else {
                 // A MISS is a measurement, not a non-event. This used to be a debug log
                 // and nothing else, so the only installs that produced an event were the
                 // ones that matched — which makes the match rate (matched / attempted)
@@ -1178,6 +1236,7 @@ public class DatalyrSDK {
             // pointing at our own visitor id are not web touches — do not
             // merge and do not fire the bridge event.
             if (attribution["identity_only"] as? Bool) == true {
+                attributionManager?.markDeferredLookupResolved()
                 debugLog("Deferred web attribution is identity-only — skipping bridge event")
                 await trackAttributionMatchOutcome(
                     matched: false, reason: "identity_only",
@@ -1186,17 +1245,15 @@ public class DatalyrSDK {
                 return
             }
             if let matchedVisitorId = attribution["visitor_id"] as? String,
-               !matchedVisitorId.isEmpty, isOwnVisitorId(matchedVisitorId) {
+               !matchedVisitorId.isEmpty,
+               // The ids that asked too: a reset may have replaced them since.
+               isOwnVisitorId(matchedVisitorId) || [asked.anonymousId, asked.visitorId].contains(matchedVisitorId) {
+                attributionManager?.markDeferredLookupResolved()
                 debugLog("Deferred web attribution visitor is our own visitor id — skipping bridge event")
                 await trackAttributionMatchOutcome(
                     matched: false, reason: "self_match",
                     windowMinutes: attribution["match_window_minutes"], extra: [:]
                 )
-                return
-            }
-
-            guard identityGeneration == generation else {
-                debugLog("Deferred web attribution answer arrived after a reset — dropped")
                 return
             }
 
@@ -1236,18 +1293,28 @@ public class DatalyrSDK {
             if let v = attribution["site_source_name"] { matchData["site_source_name"] = v }
             if let timestamp = attribution["timestamp"] { matchData["web_timestamp"] = timestamp }
 
-            // Same order as the email path: bridge payload built first, generation checked,
-            // merged, and the payload enqueued LAST: a reset() while enqueue is suspended
-            // must not receive the previous identity's click ids. A reset during the request drops
-            // the merge and the bridge event (and the matched telemetry).
-            let bridgePayload = await prepareEvent("$web_attribution_matched", eventData: matchData)
-            guard identityGeneration == generation else {
-                debugLog("Deferred web attribution answer arrived after a reset — dropped")
-                return
+            // Whose match is it, if reset() ran since the request went out?
+            // - A user was signed out: it stays theirs. Sent once under the ids that asked,
+            //   and nothing is merged into the next user's data.
+            // - Nobody was signed in: it is the same person with new ids. Merged and sent once
+            //   under the new ids.
+            // Decided, built and merged under the identity lock, so no reset comes in between.
+            // Enqueued after it: a save to disk must not hold up a logout reset().
+            await identityMutex.lock()
+            let sender = currentIdentity.signedInResets == asked.signedInResets ? nil : asked
+            let bridgePayload = await prepareEvent("$web_attribution_matched", eventData: matchData, as: sender)
+            if sender == nil {
+                await attributionManager?.mergeWebAttribution(attribution)
             }
-            await attributionManager?.mergeWebAttribution(attribution)
-            if let bridgePayload = bridgePayload {
-                await eventQueue?.enqueue(bridgePayload)
+            await identityMutex.unlock()
+
+            // Resolved only once the event is on disk. If the save fails, or the app is closed
+            // before it, the lookup stays open and a later launch asks again.
+            let manager = attributionManager
+            if let bridgePayload = bridgePayload, let queue = eventQueue {
+                await queue.enqueue(bridgePayload, onceSaved: { manager?.markDeferredLookupResolved() })
+            } else {
+                manager?.markDeferredLookupResolved()
             }
 
             // Paired with the miss branch above: together these two make
@@ -1264,18 +1331,34 @@ public class DatalyrSDK {
                 matched: true,
                 reason: "matched",
                 windowMinutes: attribution["match_window_minutes"],
-                extra: matchStats
+                extra: matchStats,
+                as: sender
             )
 
-            debugLog("Successfully merged deferred web attribution")
+            debugLog("Deferred web attribution " + (sender == nil ? "merged" : "sent for the user who signed out"))
             // The match added click ids / UTMs: re-push them to RevenueCat / Superwall.
-            scheduleAttributeSync()
+            if sender == nil { scheduleAttributeSync() }
 
         } catch {
             // Transport-level failure (offline, captive portal, timeout) — the common case
             // right after an App Store install. Nothing was answered, so the lookup stays
-            // eligible and a later launch inside the match window retries it.
-            errorLog("Error fetching deferred web attribution — retrying on a later launch", error: error)
+            // open and is asked again: in the first hour while the app is open, and at a later
+            // launch inside the match window.
+            errorLog("Error fetching deferred web attribution — it will be asked again", error: error)
+            let neverSent = DeferredLookup.wasNeverSent(error)
+            if neverSent {
+                // No network costs no attempt, and a reset leaves the lookup open.
+                attributionManager?.undoDeferredLookupSent(before: sentBefore)
+                if !timeoutRetried { await attributionManager?.refundDeferredLookupAttempt() }
+            }
+            await lookupFailed(neverSent: neverSent)
+            if neverSent {
+                let isFirst: Bool = $askAgain.withLock { state in
+                    defer { state.reportedOffline = true }
+                    return !state.reportedOffline
+                }
+                guard isFirst else { return }
+            }
             // Still reported: a workspace whose misses are overwhelmingly `request_failed`
             // has a connectivity/timeout problem, not an attribution problem, and those
             // two need completely different fixes. The lookup stays eligible regardless.
@@ -1286,7 +1369,8 @@ public class DatalyrSDK {
             // A slow answer used to be a failure that waited for the next launch. In the first
             // hour it is asked once more — but AFTER app_install, in the background, so the
             // retry never lengthens initialize() (see runLaunchLookupAndInstall).
-            if !timeoutRetried, DeferredLookup.shouldRetryAfterTimeout(
+            // One that was asked again waits for the next chance instead.
+            if !timeoutRetried, !isAskedAgain, DeferredLookup.shouldRetryAfterTimeout(
                 error, installAgeMinutes: attributionManager?.installAgeMinutes()
             ) {
                 preInitLock.withLock { owesTimeoutRetry = true }
@@ -1308,7 +1392,8 @@ public class DatalyrSDK {
         matched: Bool,
         reason: String,
         windowMinutes: Any?,
-        extra: EventData
+        extra: EventData,
+        as earlier: EventIdentity? = nil
     ) async {
         var data: EventData = [
             "provider": "mmp",
@@ -1322,7 +1407,32 @@ public class DatalyrSDK {
         for (k, v) in extra where !(v is NSNull) {
             data[k] = v
         }
-        await track("$attribution_match", eventData: data)
+        guard let earlier = earlier else {
+            await track("$attribution_match", eventData: data)
+            return
+        }
+        if let payload = await prepareEvent("$attribution_match", eventData: data, as: earlier) {
+            await eventQueue?.enqueue(payload)
+        }
+    }
+
+    /// The last request got no usable answer: wait for the network to come back, as long as
+    /// the lookup may be asked again.
+    private func lookupFailed(neverSent: Bool) async {
+        askAgain.lastFailed = true
+        guard let manager = attributionManager, await manager.mayAskDeferredLookupAgain(),
+              let age = manager.installAgeMinutes() else {
+            networkReturn.stop()
+            return
+        }
+        networkReturn.start(offline: neverSent, seconds: (DeferredLookup.firstHourMinutes - age) * 60) { [weak self] in
+            self?.askAgainOnNetworkReturn()
+        }
+    }
+
+    private func lookupAnswered() {
+        askAgain.lastFailed = false
+        networkReturn.stop()
     }
 
     /// Create an alias for the current user
@@ -1450,11 +1560,19 @@ public class DatalyrSDK {
 
         // Clear user data and rotate the ids BEFORE the first await, so nothing built
         // while this suspends (a track() on another task) pairs the old ids with no user.
-        setCurrentUser(nil, provisional: false)
-        identityStateLock.withLock { _identityGeneration += 1 }
-        userProperties.removeAll()
-        visitorId = generateUUID()
-        anonymousId = "anon_\(generateUUID())"
+        // All under one lock, so currentIdentity never mixes the old ids with the new ones.
+        let newVisitorId = generateUUID()
+        let newAnonymousId = "anon_\(generateUUID())"
+        identityStateLock.withLock {
+            if _currentUserId != nil, !_currentUserIsProvisional { _signedInResets += 1 }
+            _currentUserId = nil
+            _currentUserIsProvisional = false
+            _identityGeneration += 1
+            userProperties.removeAll()
+            visitorId = newVisitorId
+            anonymousId = newAnonymousId
+        }
+        attributionManager?.closeDeferredLookupAtReset()
 
         // Generate a new session ID
         sessionId = await refreshSessionId()
@@ -1739,6 +1857,43 @@ public class DatalyrSDK {
         await startOwedTimeoutRetry()?.value
     }
 
+    /// Asks a lookup that failed once more, while the user is still in the app. Only after a
+    /// request that got no usable answer, in the first hour after install, at least
+    /// `askAgainGap` seconds after the last request, and never while one is under way.
+    internal func askAgainIfLookupFailed() async {
+        guard initializedLocked, config?.enableAttribution == true, let manager = attributionManager else { return }
+        await deferredLookupCoordinator.run(
+            onlyIfIdle: true,
+            isEligible: { [weak self] in
+                guard let self = self, self.askAgain.lastFailed else { return false }
+                guard await manager.mayAskDeferredLookupAgain() else {
+                    self.networkReturn.stop()
+                    return false
+                }
+                return self.askAgainWait <= 0 && !self.networkReturn.isKnownOffline
+            },
+            lookup: { [weak self] in await self?.fetchDeferredWebAttribution(isAskedAgain: true) }
+        )
+    }
+
+    /// Seconds until the lookup may be asked again.
+    private var askAgainWait: TimeInterval {
+        guard let last = askAgain.lastRequestAt, let now = attributionManager?.now() else { return 0 }
+        let passed = now.timeIntervalSince(last)
+        // Negative: the clock was moved back, so the wait can no longer be measured.
+        return passed < 0 ? 0 : max(askAgainGap - passed, 0)
+    }
+
+    /// The network came back: ask, once the time between two requests is over.
+    private func askAgainOnNetworkReturn() {
+        Task { [weak self] in
+            if let wait = self?.askAgainWait, wait > 0 {
+                try? await Task.sleep(nanoseconds: UInt64((wait + 0.05) * 1_000_000_000))
+            }
+            await self?.askAgainIfLookupFailed()
+        }
+    }
+
     /// Foreground hook: re-read ATT (apps often call ATTrackingManager themselves) so events
     /// carry the current status, and start the post-grant re-run when tracking was just
     /// allowed. Returns the started task (tests await it).
@@ -1751,12 +1906,15 @@ public class DatalyrSDK {
 
     #if DEBUG
     /// Test support: wire an isolated instance without running initialize() (no event
-    /// queue, no network besides the lookup itself).
+    /// queue unless given, no network besides the lookup itself).
     internal func configureForDeferredLookupTesting(
         config: DatalyrConfig,
         attributionManager: AttributionManager,
-        platformIntegrationManager: PlatformIntegrationManager
+        platformIntegrationManager: PlatformIntegrationManager,
+        eventQueue: DatalyrEventQueue? = nil
     ) {
+        networkReturn.watchesRealNetwork = false
+        self.eventQueue = eventQueue
         self.config = config
         self.attributionManager = attributionManager
         self.platformIntegrationManager = platformIntegrationManager
@@ -2460,7 +2618,8 @@ public class DatalyrSDK {
     // MARK: - Private Methods
     
     /// Create event payload from event data
-    private func createEventPayload(eventName: String, eventData: EventData?) async -> EventPayload {
+    private func createEventPayload(eventName: String, eventData: EventData?,
+                                    as earlier: EventIdentity? = nil) async -> EventPayload {
         // honor a caller-supplied idempotency key. A non-empty String eventData["event_id"]
         // becomes the WIRE eventId (the source's dedup key — e.g. a Stripe/RevenueCat webhook
         // event id, so a client that double-tracks a purchase alongside a server webhook has a
@@ -2474,22 +2633,22 @@ public class DatalyrSDK {
         let eventId = callerEventId ?? generateUUID()
         let timestamp = DateFormatter.iso8601.string(from: Date())
         let deviceContext = await createDeviceContext()
+        let user = earlier ?? currentIdentity
 
         var enrichedEventData = eventData ?? [:]
         if callerEventId != nil { enrichedEventData.removeValue(forKey: "event_id") }
 
         // Add standard properties
         enrichedEventData["platform"] = "ios"
-        enrichedEventData["anonymous_id"] = anonymousId  // Include for attribution
+        enrichedEventData["anonymous_id"] = user.anonymousId  // Include for attribution
         enrichedEventData["sdk_version"] = DatalyrVersion.current
         enrichedEventData["schema_version"] = 1  // versioned-envelope stamp (see web SDK)
         // Every event sent while the current user id is the app's
         // pre-login id says so, so the server can convert it once into the real account.
         // The SDK alone sets this key: a caller-supplied value is always dropped (it would
         // let any track() claim a signed-in user is a guest).
-        let user = currentUserSnapshot
         enrichedEventData.removeValue(forKey: Self.provisionalMarkerKey)
-        if user.provisional, user.id != nil {
+        if user.provisional, user.userId != nil {
             enrichedEventData[Self.provisionalMarkerKey] = true
         }
 
@@ -2540,7 +2699,8 @@ public class DatalyrSDK {
         // ONE snapshot of the advertiser data per payload, so the alart gate, the IDFA and
         // att_status below all agree even if the ATT status changes mid-build.
         let advertiserSnapshot = cachedAdvertiserData
-        if eventName != Self.existingUserFirstLaunchEvent, let attribution = attributionManager?.getAttributionData() {
+        // What is stored now belongs to the current identity, not to an earlier one.
+        if eventName != Self.existingUserFirstLaunchEvent, earlier == nil, let attribution = attributionManager?.getAttributionData() {
             // App-user ids (AppLovin `alart`) ride only app_install / $deep_link, and only with
             // ATT authorized; never every event.
             let attAuthorized = AttributionData.isTrackingAuthorized(attStatus: advertiserSnapshot?["att_status"])
@@ -2582,17 +2742,17 @@ public class DatalyrSDK {
         let workspaceIdValue = config?.workspaceId ?? ""
         return EventPayload(
             workspaceId: workspaceIdValue.isEmpty ? "ios_sdk" : workspaceIdValue,
-            visitorId: visitorId,
-            anonymousId: anonymousId,  // Include persistent anonymous ID
-            sessionId: sessionId,
+            visitorId: user.visitorId,
+            anonymousId: user.anonymousId,  // Include persistent anonymous ID
+            sessionId: user.sessionId,
             eventId: eventId,
             eventName: eventName,
             eventData: enrichedEventData,
             deviceContext: deviceContext,
             source: "mobile_app",
             timestamp: timestamp,
-            userId: user.id,
-            userProperties: userProperties.isEmpty ? nil : userProperties
+            userId: user.userId,
+            userProperties: user.userProperties.isEmpty ? nil : user.userProperties
         )
     }
     
@@ -2803,6 +2963,9 @@ public class DatalyrSDK {
         // the status here so events carry it, and re-run the deferred lookup if tracking was
         // just allowed after the server declined it for lack of ATT.
         refreshATTOnForeground()
+
+        // A lookup that failed is asked again now that the user is back.
+        Task { await askAgainIfLookupFailed() }
     }
     
     @objc private func appWillTerminate() {
@@ -2827,6 +2990,7 @@ public class DatalyrSDK {
     /// Cleanup resources
     private func cleanup() {
         NotificationCenter.default.removeObserver(self)
+        networkReturn.stop()
         eventQueue?.destroy()
     }
 }

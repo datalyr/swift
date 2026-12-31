@@ -496,6 +496,11 @@ internal enum StorageKeys {
     /// written during init regardless of what the lookup did. See AttributionManager.
     static let deferredLookupResolved = "datalyr_deferred_lookup_resolved"
     static let deferredLookupAttempts = "datalyr_deferred_lookup_attempts"
+    /// Whether a lookup request may have reached the server on this install (a yes/no, never
+    /// an id). reset() closes the lookup when it did.
+    static let deferredLookupSent = "datalyr_deferred_lookup_sent"
+    /// Lookup requests made in the first hour after install, whatever came of them.
+    static let deferredLookupFirstHourRequests = "datalyr_deferred_lookup_first_hour_requests"
     /// ATT status (0-3) of the last lookup the server declined with `att_not_authorized`.
     /// When set, a change to authorized re-runs the lookup at once. Absent when the last
     /// answer was anything else.

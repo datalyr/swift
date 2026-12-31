@@ -334,7 +334,7 @@ final class AttributionTests: XCTestCase {
         XCTAssertTrue(eligible, "an unanswered lookup must retry on a later launch")
 
         // A definitive server answer is terminal.
-        await launch2.markDeferredLookupResolved()
+        launch2.markDeferredLookupResolved()
         eligible = await launch2.shouldAttemptDeferredLookup()
         XCTAssertFalse(eligible, "a resolved lookup must never be attempted again")
     }
@@ -361,7 +361,7 @@ final class AttributionTests: XCTestCase {
 
         // Leave the install terminal so unrelated tests that initialize the SDK don't
         // issue a real lookup.
-        await manager.markDeferredLookupResolved()
+        manager.markDeferredLookupResolved()
     }
 
     // MARK: - Apple Search Ads persistence

@@ -134,6 +134,15 @@ internal class DatalyrStorage: Storage {
         return userDefaults.object(forKey: prefixedKey) != nil ? userDefaults.double(forKey: prefixedKey) : nil
     }
 
+    func getBoolSync(_ key: String) -> Bool? {
+        let prefixedKey = keyPrefix + key
+        return userDefaults.object(forKey: prefixedKey) != nil ? userDefaults.bool(forKey: prefixedKey) : nil
+    }
+
+    func setBoolSync(_ key: String, value: Bool) {
+        userDefaults.set(value, forKey: keyPrefix + key)
+    }
+
     func removeValueSync(_ key: String) {
         userDefaults.removeObject(forKey: keyPrefix + key)
     }

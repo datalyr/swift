@@ -833,9 +833,15 @@ final class IdentityProvisionalTests: XCTestCase {
         QueueOnDisk.clear()
     }
 
-    /// Deferred (IP) lookup answered after a reset: no merge, no bridge event.
-    func testDeferredLookupAnsweredAfterResetIsDropped() async {
+    /// Deferred (IP) lookup answered after a reset that signed a user out: the match is sent
+    /// once under the ids that asked, and nothing of it reaches the next user.
+    func testDeferredLookupAnsweredAfterASignedInResetStaysWithTheIdsThatAsked() async {
         let sdk = await launch()
+        await sdk.identify("user-old", properties: ["plan": "pro"])
+        let anonBefore = sdk.getAnonymousId()
+        let visitorBefore = sdk.getStatus().visitorId
+        let rc = Box<[[String: String]]>([])
+        sdk.syncRevenueCatAttributes { rc.value.append($0) }
         DeferredLookupStub.delay = 1
         DeferredLookupStub.enqueue([
             "found": true,
@@ -848,9 +854,22 @@ final class IdentityProvisionalTests: XCTestCase {
         }
         XCTAssertEqual(DeferredLookupStub.bodies.count, 1, "lookup in flight")
         await sdk.reset()
+        await sdk.identify("user-new")
         await lookup.value
+        await drainMain()
 
-        XCTAssertNil(sdk.getAttributionData().fbclid)
-        XCTAssertFalse(events.value.contains { $0.0 == "$web_attribution_matched" })
+        XCTAssertNil(sdk.getAttributionData().fbclid, "nothing merged into the next user's data")
+        XCTAssertFalse(rc.value.contains { $0["fbclid"] != nil }, "nor pushed")
+        XCTAssertEqual(sent("$web_attribution_matched").count, 1)
+        for payload in sent("$web_attribution_matched") + sent("$attribution_match") {
+            XCTAssertEqual(payload.anonymousId, anonBefore)
+            XCTAssertEqual(payload.visitorId, visitorBefore)
+            XCTAssertEqual(payload.userId, "user-old")
+            XCTAssertEqual(payload.userProperties?["plan"] as? String, "pro")
+            XCTAssertEqual(wireProps(payload)["anonymous_id"] as? String, anonBefore)
+        }
+        await sdk.track("later")
+        XCTAssertNil(wireProps(sent("later")[0])["fbclid"])
+        XCTAssertEqual(sent("later")[0].userId, "user-new")
     }
 }

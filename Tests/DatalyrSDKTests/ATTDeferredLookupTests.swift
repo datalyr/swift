@@ -14,7 +14,8 @@ final class ATTDeferredLookupTests: XCTestCase {
     static func clearLookupStorage() async {
         for key in [StorageKeys.deferredLookupResolved, StorageKeys.deferredLookupAttempts,
                     StorageKeys.deferredLookupRefusedATTStatus, StorageKeys.deferredLookupATTMissReportedStatus,
-                    StorageKeys.ipEchoAttempted] {
+                    StorageKeys.ipEchoAttempted, StorageKeys.deferredLookupSent,
+                    StorageKeys.deferredLookupFirstHourRequests] {
             await DatalyrStorage.shared.removeValue(key)
         }
     }
@@ -127,7 +128,7 @@ final class ATTDeferredLookupTests: XCTestCase {
         let floor = await DatalyrStorage.shared.getDouble(StorageKeys.deferredLookupAttempts) ?? 0
         XCTAssertEqual(floor, 0)
 
-        await manager.markDeferredLookupResolved()
+        manager.markDeferredLookupResolved()
     }
 
     // MARK: - Re-run on grant
