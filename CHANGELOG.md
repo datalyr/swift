@@ -24,7 +24,7 @@ More installs are tied to their ad when the first try gets no answer. No public 
 - `$asa_attribution` is sent by the next launch if the app was closed after Apple answered and before the event was saved.
 
 ### Upgrade notes
-- Set the new version, build the app again and release it.
+- Set the new version, build the app again and release it. With CocoaPods, install from the Git tag (see the [README](README.md)): CocoaPods' own list stops at 2.3.0.
 - Remove `ipEchoHost` if you set it.
 - Check reports and filters that use `locale` of `$attribution_match`: its form changed.
 - Test before you release: a first install, sign-in, sign-out and a purchase.
